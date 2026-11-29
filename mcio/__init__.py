@@ -108,6 +108,7 @@ from . import (
     data,
     decomposeparams,
     formatting,
+    gdml,
     geant4,
     macrobody,
     material,
