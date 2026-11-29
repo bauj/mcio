@@ -859,31 +859,52 @@ def test_materials_gdml_isotope_attributes_elements_zaids_list_and_edge_cases():
     mats = Materials([m_elem, m_zaid, m_elem, m_unnamed, m_empty])
     root = ET.fromstring(mats.gdml_xml_tag.as_string)
     child_tags = [child.tag for child in root]
-    # All <isotope> definitions appear before <material> definitions
-    assert all(t in ("isotope", "material") for t in child_tags)
+    # All <isotope> definitions appear before <element>, which appear before <material>
+    assert all(t in ("isotope", "element", "material") for t in child_tags)
     last_iso_idx = max(i for i, t in enumerate(child_tags) if t == "isotope")
+    first_elem_idx = min(i for i, t in enumerate(child_tags) if t == "element")
+    last_elem_idx = max(i for i, t in enumerate(child_tags) if t == "element")
     first_mat_idx = min(i for i, t in enumerate(child_tags) if t == "material")
-    assert last_iso_idx < first_mat_idx
+    assert last_iso_idx < first_elem_idx <= last_elem_idx < first_mat_idx
 
     iso_by_name = {el.attrib["name"]: el for el in root.findall("isotope")}
-    assert {"Fe56", "Cr52", "U235", "U238", "H1"}.issubset(iso_by_name)
-    assert iso_by_name["U235"].attrib["Z"] == "92"
-    assert iso_by_name["U235"].attrib["N"] == "235"
-    atom = iso_by_name["U235"].find("atom")
+    elem_by_name = {el.attrib["name"]: el for el in root.findall("element")}
+    mat_els = root.findall("material")
+
+    assert len(iso_by_name) == len(root.findall("isotope"))
+    assert len(elem_by_name) == len(root.findall("element"))
+    assert {"Fe56_iso", "Cr52_iso", "U235_iso", "U238_iso", "H1_iso"}.issubset(iso_by_name)
+    assert {"Fe56", "Cr52", "U235", "U238", "H1"}.issubset(elem_by_name)
+
+    assert iso_by_name["U235_iso"].attrib["Z"] == "92"
+    assert iso_by_name["U235_iso"].attrib["N"] == "235"
+    atom = iso_by_name["U235_iso"].find("atom")
     assert atom is not None and atom.attrib["type"] == "A"
     assert float(atom.attrib["value"]) == pytest.approx(235.0439, rel=1e-4)
 
-    # Every material <fraction ref=...> resolves to an emitted <isotope>
-    mat_names = [el.attrib["name"] for el in root.findall("material")]
+    # Every <element> <fraction ref=...> resolves to a defined <isotope>
+    for elem_name, elem_el in elem_by_name.items():
+        fracs = elem_el.findall("fraction")
+        assert len(fracs) == 1
+        assert float(fracs[0].attrib["n"]) == pytest.approx(1.0)
+        assert fracs[0].attrib["ref"] == f"{elem_name}_iso"
+        assert fracs[0].attrib["ref"] in iso_by_name
+
+    # Every <material> <fraction ref=...> resolves to a defined <element>
+    mat_names = [el.attrib["name"] for el in mat_els]
     assert mat_names == ["Steel", "Fuel", "m7", "VoidLike"]
-    for mat_el in root.findall("material"):
+    for mat_el in mat_els:
         fracs = mat_el.findall("fraction")
         if mat_el.attrib["name"] == "VoidLike":
             assert fracs == []
         else:
             assert sum(float(f.attrib["n"]) for f in fracs) == pytest.approx(1.0, rel=1e-6)
             for f in fracs:
-                assert f.attrib["ref"] in iso_by_name
+                assert f.attrib["ref"] in elem_by_name
+
+    # All xs:ID names across <isotope>, <element>, <material> are globally unique
+    all_names = [el.attrib["name"] for el in root]
+    assert len(all_names) == len(set(all_names))
 
     # Dict-backed Materials.isotopes and Materials.elements work without error
     mats_dict = Materials({"s": m_elem, "z": m_unnamed})
