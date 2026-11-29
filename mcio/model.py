@@ -22,6 +22,7 @@ from mcio import logger
 
 from .cell import Cell
 from .formatting import formatting
+from .gdml import model_to_gdml_string, write_gdml
 from .macrobody import Macrobody
 from .material import Materials
 from .mcnp import MCNPHeader, MCNPRunParameters
@@ -30,11 +31,11 @@ from .source import Point
 from .surface import Surface, _sort_surfaces_by_type
 from .tally import Tally
 from .utils import check_folder_exists_for_file_path
-from .xml import XMLTag
 
 if TYPE_CHECKING:
     import openmc
 
+    from .geometric import BoundingBox
     from .material import Material
     from .source import Source
     from .transform import Transform
@@ -573,40 +574,57 @@ class Model:
 
     @property
     def gdml_string(self) -> str:
-        """Model as GDML text (currently materials only).
+        """Model as GDML XML text.
 
         Returns
         -------
         str
-            GDML xml string.
+            GDML XML string.
         """
-        # create material XML tags
-        root_attributes = {
-            "xmls:gdml": "http://cern.ch/2001/Schemas/GDML",
-            "xmlns:xsi": 'http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="/afs/cern.ch/sw/lcg/app/releases/GDML/pro/schema/gdml_2.0.xsd',
-        }
-        root_tag = XMLTag("gdml", attributes=root_attributes)
+        return model_to_gdml_string(self)
 
-        # material tag
-        materials_tag = XMLTag("materials")
-        root_tag.add_child(materials_tag)
-
-        # write isotopes and
-        root_tag.add_child(self.materials.gdml_xml_tag)
-
-        # return root tag as string
-        return root_tag.get_string
-
-    def write_gdml(self, output_filename: str | os.PathLike) -> None:
+    def write_gdml(
+        self,
+        output_filename: str | os.PathLike,
+        *,
+        bbox: BoundingBox | None = None,
+        lunit: str = "cm",
+        aunit: str = "deg",
+        scale: float = 1.0,
+        world_margin: float = 0.05,
+        include_void_cells: bool = False,
+    ) -> None:
         """Write the model as a GDML file.
 
         Parameters
         ----------
         output_filename : str | os.PathLike
             Output file path.
+        bbox : BoundingBox | None, optional
+            Optional bounding box used to clip infinite surfaces, by default None.
+        lunit : str, optional
+            GDML length unit attribute, by default ``"cm"``.
+        aunit : str, optional
+            GDML angle unit attribute (``"deg"`` or ``"rad"``), by default ``"deg"``.
+        scale : float, optional
+            Scale factor applied to model coordinates/dimensions, by default 1.0.
+        world_margin : float, optional
+            Fractional margin added around placed solids for the world box,
+            by default 0.05.
+        include_void_cells : bool, optional
+            Whether to keep non-graveyard void cells with ``material is None``,
+            by default False.
         """
-        with open(output_filename, "w") as output_file:
-            output_file.write(self.gdml_string)
+        write_gdml(
+            self,
+            output_filename,
+            bbox=bbox,
+            lunit=lunit,
+            aunit=aunit,
+            scale=scale,
+            world_margin=world_margin,
+            include_void_cells=include_void_cells,
+        )
 
     def __and__(self, other_model: Model) -> None:
         """Add the cells of another model to this model in place and renumber.

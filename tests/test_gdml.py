@@ -1285,3 +1285,41 @@ def test_gdml_halfspace_fallback_ellipsoid_eltube_cone_torus_and_errors():
     gq_hyp = GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
     with pytest.raises(ValueError, match="hyperboloid|not supported"):
         GDMLExporter(Model(cells=[Cell(volume=Volume(-gq_hyp), name="bad")])).to_string()
+
+
+# ---------------------------------------------------------------------------
+# Task 5: Model.gdml_string, Model.write_gdml(), and mcio.gdml export
+# ---------------------------------------------------------------------------
+
+
+def test_model_write_gdml_end_to_end(tmp_path):
+    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    m = Model(cells=[Cell(volume=box_vol, material=mat, name="shield")])
+    out = tmp_path / "sub" / "shield.gdml"
+    m.write_gdml(out, lunit="mm", scale=10.0)
+    assert out.exists()
+    root = ET.fromstring(out.read_text())
+    assert "xmls:gdml" not in root.attrib
+    assert len(root.findall("./materials")) == 1
+    shield_ref = root.find("./structure/volume[@name='shield']/solidref").attrib["ref"]
+    box_el = root.find(f"./solids/box[@name='{shield_ref}']")
+    assert box_el is not None and box_el.attrib["lunit"] == "mm"
+    assert sorted([float(box_el.attrib["x"]), float(box_el.attrib["y"]), float(box_el.attrib["z"])]) == pytest.approx([20.0, 40.0, 60.0])
+
+
+def test_model_gdml_string_and_package_export():
+    import mcio
+
+    assert hasattr(mcio, "gdml")
+    assert mcio.gdml.write_gdml is write_gdml
+    assert mcio.gdml.model_to_gdml_string is model_to_gdml_string
+
+    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    m = Model(cells=[Cell(volume=box_vol, material=mat, name="shield")])
+    xml = m.gdml_string
+    assert xml == model_to_gdml_string(m)
+    root = ET.fromstring(xml)
+    _assert_valid_gdml_structure_and_ids(root)
+    assert "xmls:gdml" not in root.attrib
