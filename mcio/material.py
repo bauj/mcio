@@ -893,17 +893,19 @@ class Materials:
 
     @property
     def gdml_xml_tag(self) -> XMLTag:
-        """GDML ``materials`` XML tag with deduplicated isotopes and materials.
+        """GDML ``materials`` XML tag with deduplicated isotopes, elements and materials.
 
         Returns
         -------
         XMLTag
-            Materials tag containing deduplicated ``isotope`` definitions
-            followed by ``material`` definitions.
+            Materials tag containing deduplicated ``isotope`` definitions,
+            one-isotope ``element`` wrappers (for Geant4/ROOT compatibility),
+            and ``material`` definitions.
         """
         materials_tag = XMLTag("materials")
         seen_isotopes: set[str] = set()
         seen_material_names: set[str] = set()
+        element_tags: list[XMLTag] = []
         material_tags: list[XMLTag] = []
 
         for material in self._iter_materials():
@@ -914,13 +916,14 @@ class Materials:
                 element_of_isotope = ELEMENT_FROM_ISOTOPE[isotope]
                 mass_number = int(isotope[len(element_of_isotope) :])
                 rel_atomic_mass = str(RELATIVE_ATOMIC_MASS[isotope])
+                isotope_id = f"{isotope}_iso"
 
                 isotope_tag = XMLTag(
                     "isotope",
                     attributes={
                         "Z": str(ATOMIC_NUMBER[element_of_isotope]),
                         "N": str(mass_number),
-                        "name": isotope,
+                        "name": isotope_id,
                     },
                 )
                 isotope_tag.add_child(
@@ -928,11 +931,19 @@ class Materials:
                 )
                 materials_tag.add_child(isotope_tag)
 
+                element_tag = XMLTag("element", attributes={"name": isotope})
+                element_tag.add_child(
+                    XMLTag("fraction", attributes={"n": "1.0", "ref": isotope_id})
+                )
+                element_tags.append(element_tag)
+
             mat_name = material._gdml_material_name()
             if mat_name not in seen_material_names:
                 seen_material_names.add(mat_name)
                 material_tags.append(material.gdml_xml_tag)
 
+        for element_tag in element_tags:
+            materials_tag.add_child(element_tag)
         for material_tag in material_tags:
             materials_tag.add_child(material_tag)
 
