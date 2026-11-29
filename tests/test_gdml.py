@@ -58,7 +58,7 @@ from mcio.transform import Transform
 from mcio.volume import And, Or, Volume
 
 
-@pytest.mark.parametrize("filename", ["gdml_canonical.py", "gdml_primitives.py"])
+@pytest.mark.parametrize("filename", ["gdml_canonical.py", "gdml_primitives.py", "gdml.py"])
 def test_no_ocp_or_cadquery_imports(filename):
     src = Path(__file__).resolve().parent.parent / "mcio" / filename
     tree = ast.parse(src.read_text())
@@ -910,3 +910,378 @@ def test_materials_gdml_isotope_attributes_elements_zaids_list_and_edge_cases():
     mats_dict = Materials({"s": m_elem, "z": m_unnamed})
     assert mats_dict.isotopes == ["H1"]
     assert mats_dict.elements == ["Fe", "Cr"]
+
+
+# ---------------------------------------------------------------------------
+# Task 4: GDMLExporter, Euler rotations & bounded half-space fallback
+# ---------------------------------------------------------------------------
+
+from mcio.cell import Cell
+from mcio.gdml import (
+    GDMLExporter,
+    matrix_to_gdml_euler_deg,
+    model_to_gdml_string,
+    sanitize_gdml_name,
+    write_gdml,
+)
+from mcio.model import Model
+from mcio.universe import Universe, UniverseFill
+
+_SHAPER_ALLOWED_SOLIDS = {
+    "box",
+    "sphere",
+    "tube",
+    "eltube",
+    "cone",
+    "torus",
+    "trd",
+    "para",
+    "trap",
+    "arb8",
+    "ellipsoid",
+    "union",
+    "subtraction",
+    "intersection",
+}
+
+
+def _rot_xyz(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
+    rx, ry, rz = map(math.radians, (rx_deg, ry_deg, rz_deg))
+    Rx = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(rx), -math.sin(rx)], [0.0, math.sin(rx), math.cos(rx)]])
+    Ry = np.array([[math.cos(ry), 0.0, math.sin(ry)], [0.0, 1.0, 0.0], [-math.sin(ry), 0.0, math.cos(ry)]])
+    Rz = np.array([[math.cos(rz), -math.sin(rz), 0.0], [math.sin(rz), math.cos(rz), 0.0], [0.0, 0.0, 1.0]])
+    return Rz @ Ry @ Rx
+
+
+def _assert_valid_gdml_structure_and_ids(root: ET.Element) -> None:
+    assert root.tag == "gdml"
+    assert [child.tag for child in root] == ["define", "materials", "solids", "structure", "setup"]
+    assert all(el.tag in _SHAPER_ALLOWED_SOLIDS for el in root.findall("./solids/*"))
+
+    # Global xs:ID uniqueness across define / materials / solids / structure / setup
+    all_ids: list[str] = []
+    for section_name in ("define", "materials", "solids", "structure", "setup"):
+        section = root.find(section_name)
+        assert section is not None
+        for el in section.iter():
+            if "name" in el.attrib:
+                all_ids.append(el.attrib["name"])
+    assert len(all_ids) == len(set(all_ids))
+
+    pos_names = {el.attrib["name"] for el in root.findall("./define/position")}
+    rot_names = {el.attrib["name"] for el in root.findall("./define/rotation")}
+    iso_names = {el.attrib["name"] for el in root.findall("./materials/isotope")}
+    elem_names = {el.attrib["name"] for el in root.findall("./materials/element")}
+    mat_names = {el.attrib["name"] for el in root.findall("./materials/material")}
+    solid_names = {el.attrib["name"] for el in root.findall("./solids/*")}
+    vol_names = {el.attrib["name"] for el in root.findall("./structure/volume")}
+
+    for elem in root.findall("./materials/element"):
+        for frac in elem.findall("fraction"):
+            assert frac.attrib["ref"] in iso_names
+    for mat in root.findall("./materials/material"):
+        for frac in mat.findall("fraction"):
+            assert frac.attrib["ref"] in elem_names
+    for sol in root.findall("./solids/*"):
+        if sol.tag in ("union", "subtraction", "intersection"):
+            assert sol.find("first").attrib["ref"] in solid_names
+            assert sol.find("second").attrib["ref"] in solid_names
+            assert sol.find("firstposition") is None and sol.find("firstrotation") is None
+            assert sol.find("firstpositionref") is None and sol.find("firstrotationref") is None
+            posref = sol.find("positionref")
+            rotref = sol.find("rotationref")
+            if posref is not None:
+                assert posref.attrib["ref"] in pos_names
+            if rotref is not None:
+                assert rotref.attrib["ref"] in rot_names
+    for vol in root.findall("./structure/volume"):
+        assert vol.find("materialref").attrib["ref"] in mat_names
+        assert vol.find("solidref").attrib["ref"] in solid_names
+        for pv in vol.findall("physvol"):
+            assert pv.find("volumeref").attrib["ref"] in vol_names
+            posref = pv.find("positionref")
+            rotref = pv.find("rotationref")
+            if posref is not None:
+                assert posref.attrib["ref"] in pos_names
+            if rotref is not None:
+                assert rotref.attrib["ref"] in rot_names
+
+    world_ref = root.find("./setup/world").attrib["ref"]
+    assert world_ref in vol_names
+
+
+def test_euler_roundtrip_and_gimbal_lock():
+    # Review Focus #1: standard rotations + gimbal lock at ry = +90 and -90
+    cases = [
+        (0, 0, 0),
+        (30, 45, 60),
+        (-120, 35, 170),
+        (25, 90, 40),
+        (15, -90, -50),
+        (0, 90, 0),
+        (0, -90, 0),
+        (180, 90, -180),
+        (-180, -90, 90),
+    ]
+    rng = np.random.default_rng(42)
+    for _ in range(10):
+        cases.append(tuple(float(x) for x in rng.uniform(-180.0, 180.0, size=3)))
+
+    for angles in cases:
+        R = _rot_xyz(*angles)
+        rx, ry, rz = matrix_to_gdml_euler_deg(R, passive=False)
+        assert np.allclose(_rot_xyz(rx, ry, rz), R, atol=1e-7)
+
+        px, py, pz = matrix_to_gdml_euler_deg(R, passive=True)
+        # physvol applies Rx(-px) Ry(-py) Rz(-pz) = (Rz(pz) Ry(py) Rx(px))^T
+        assert np.allclose(_rot_xyz(px, py, pz).T, R, atol=1e-7)
+
+
+def test_gdml_name_sanitization_and_dedup():
+    # Review Focus #2: invalid XML chars, leading digits, duplicate cell names, colliding IDs
+    assert sanitize_gdml_name("1st Part (left)/body") == "_1st_Part__left__body"
+    assert sanitize_gdml_name("-dash.name") == "_-dash.name"
+    assert sanitize_gdml_name("") == "unnamed"
+
+    m1 = Material(name="1st Mat (A)", density=7.8, composition={"Fe": 1.0}, fraction_type="wo")
+    m2 = Material(name="1st Mat (A)", density=8.0, composition={"Cu": 1.0}, fraction_type="wo")
+    m_collide_elem = Material(name="H1", density=1.0, composition={"H1": 1.0}, fraction_type="wo")
+
+    c1 = Cell(volume=-Sphere(0, 0, 0, 2.0), material=m1, name="1st Part (A)")
+    c2 = Cell(volume=-Sphere(10, 0, 0, 2.0), material=m2, name="1st Part (A)")
+    c3 = Cell(volume=-Sphere(20, 0, 0, 2.0), material=m_collide_elem, name="Vacuum")
+    c4 = Cell(volume=-Sphere(30, 0, 0, 2.0), material=m1, name="_1st_Mat__A_")
+
+    root = ET.fromstring(model_to_gdml_string(Model(cells=[c1, c2, c3, c4])))
+    _assert_valid_gdml_structure_and_ids(root)
+
+    vols = [v.attrib["name"] for v in root.findall("./structure/volume") if v.attrib["name"] != "world"]
+    assert len(vols) == 4 and len(set(vols)) == 4
+    assert "_1st_Part__A_" in vols
+
+
+def test_gdml_halfspace_subtraction_and_all_positive_and():
+    # Box with cylindrical hole -> recognizes box (6 planes + 1 cylinder = 7) -> uses <subtraction>
+    box_with_hole = (
+        +XPlane(-5) & -XPlane(5) & +YPlane(-5) & -YPlane(5) & +ZPlane(-5) & -ZPlane(5)
+        & +CylinderParallelToZAxis(0, 0, 2.0)
+    )
+    root = ET.fromstring(
+        model_to_gdml_string(
+            Model(cells=[Cell(volume=box_with_hole, name="drilled")]),
+            bbox=BoundingBox(-10, 10, -10, 10, -10, 10),
+        )
+    )
+    _assert_valid_gdml_structure_and_ids(root)
+    assert root.find("./solids/subtraction") is not None
+
+    # Review Focus #3: all-positive (+curved only) And clause
+    all_pos = +Sphere(0, 0, 0, 2.0) & +CylinderParallelToZAxis(5, 0, 1.0)
+    root_pos = ET.fromstring(
+        model_to_gdml_string(
+            Model(cells=[Cell(volume=all_pos, name="shell_void")]),
+            bbox=BoundingBox(-10, 10, -10, 10, -10, 10),
+        )
+    )
+    _assert_valid_gdml_structure_and_ids(root_pos)
+    assert root_pos.find("./solids/subtraction") is not None
+
+    # +Macrobody subtraction
+    macro_sub = -RectangularParallelepiped(-4, 4, -4, 4, -4, 4) & +RightCircularCylinder(0, 0, -5, 0, 0, 10, 1.5)
+    root_macro = ET.fromstring(
+        model_to_gdml_string(Model(cells=[Cell(volume=macro_sub, name="macro_hole")]))
+    )
+    _assert_valid_gdml_structure_and_ids(root_macro)
+    assert root_macro.find("./solids/subtraction") is not None
+    assert root_macro.find("./solids/box") is not None
+    assert root_macro.find("./solids/tube") is not None
+
+
+def test_gdml_empty_and_graveyard_only_model():
+    # Review Focus #5: empty or graveyard-only model still produces valid GDML with <world>
+    m_empty = Model(cells=[])
+    root = ET.fromstring(model_to_gdml_string(m_empty))
+    _assert_valid_gdml_structure_and_ids(root)
+    assert root.find("./setup/world").attrib["ref"] == "world"
+    assert root.find("./structure/volume[@name='world']") is not None
+    assert len(root.findall("./structure/volume[@name='world']/physvol")) == 0
+    world_solid_ref = root.find("./structure/volume[@name='world']/solidref").attrib["ref"]
+    world_box = root.find(f"./solids/box[@name='{world_solid_ref}']")
+    assert world_box is not None and float(world_box.attrib["x"]) == pytest.approx(100.0)
+
+    # Scaled empty model
+    root_scaled = ET.fromstring(model_to_gdml_string(m_empty, lunit="mm", scale=10.0))
+    w_ref_s = root_scaled.find("./structure/volume[@name='world']/solidref").attrib["ref"]
+    w_box_s = root_scaled.find(f"./solids/box[@name='{w_ref_s}']")
+    assert float(w_box_s.attrib["x"]) == pytest.approx(1000.0)
+    assert w_box_s.attrib["lunit"] == "mm"
+
+    # Graveyard + void filtering
+    gy = Cell(volume=+Sphere(0, 0, 0, 50.0), name="graveyard", graveyard=True)
+    void_cell = Cell(volume=-Sphere(0, 0, 0, 10.0), name="Void_outer", material=None)
+    m_gy = Model(cells=[gy, void_cell])
+    root_gy = ET.fromstring(model_to_gdml_string(m_gy))
+    _assert_valid_gdml_structure_and_ids(root_gy)
+    assert len(root_gy.findall("./structure/volume[@name='world']/physvol")) == 0
+
+    # include_void_cells=True keeps non-graveyard void cell, still drops graveyard
+    root_inc = ET.fromstring(model_to_gdml_string(m_gy, include_void_cells=True))
+    _assert_valid_gdml_structure_and_ids(root_inc)
+    assert len(root_inc.findall("./structure/volume[@name='world']/physvol")) == 1
+
+
+def test_gdml_rejects_universe_fill():
+    u = Universe()
+    c = Cell(volume=-Sphere(0, 0, 0, 2.0), name="filled", universe_fill=UniverseFill(u))
+    with pytest.raises(NotImplementedError):
+        model_to_gdml_string(Model(cells=[c]))
+
+    # Even a void-named cell with universe_fill must raise NotImplementedError
+    c_void = Cell(volume=-Sphere(0, 0, 0, 2.0), name="void_filled", universe_fill=UniverseFill(u))
+    with pytest.raises(NotImplementedError):
+        model_to_gdml_string(Model(cells=[c_void]))
+
+
+def test_gdml_or_balanced_union_and_relative_placement():
+    # Union of 4 spheres -> balanced binary tree of depth 2
+    s0 = -Sphere(0, 0, 0, 1.0)
+    s1 = -Sphere(5, 0, 0, 1.0)
+    s2 = -Sphere(10, 0, 0, 1.0)
+    s3 = -Sphere(15, 0, 0, 1.0)
+    u_vol = Volume(Or([s0, s1, s2, s3]))
+
+    root = ET.fromstring(model_to_gdml_string(Model(cells=[Cell(volume=u_vol, name="quad")])))
+    _assert_valid_gdml_structure_and_ids(root)
+    solids_by_name = {el.attrib["name"]: el for el in root.findall("./solids/*")}
+    quad_solid = root.find("./structure/volume[@name='quad']/solidref").attrib["ref"]
+
+    def _union_depth(name: str) -> int:
+        el = solids_by_name[name]
+        if el.tag != "union":
+            return 0
+        return 1 + max(_union_depth(el.find("first").attrib["ref"]), _union_depth(el.find("second").attrib["ref"]))
+
+    assert _union_depth(quad_solid) == 2
+
+    # Relative placement: rotated & translated first operand, translated second operand
+    box_a = -RectangularParallelepiped(-1, 1, -1, 1, -1, 1, transform=Transform(
+        lateral=(10.0, 0.0, 0.0),
+        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),  # +90 deg around Z
+    ))
+    sph_b = -Sphere(10.0, 3.0, 0.0, 0.5)
+    root_rel = ET.fromstring(model_to_gdml_string(Model(cells=[Cell(volume=Volume(Or([box_a, sph_b])), name="rel")])))
+    _assert_valid_gdml_structure_and_ids(root_rel)
+
+    union_el = root_rel.find("./solids/union")
+    assert union_el is not None
+    # R_A rotates X->Y, Y->-X; t_B - t_A = (0, 3, 0) => R_A^T @ (0, 3, 0) = (3, 0, 0)
+    posref = union_el.find("positionref")
+    assert posref is not None
+    pos_el = root_rel.find(f"./define/position[@name='{posref.attrib['ref']}']")
+    assert [float(pos_el.attrib[k]) for k in ("x", "y", "z")] == pytest.approx([3.0, 0.0, 0.0], abs=1e-7)
+
+    # Resulting PlacedSolid carries (t_A, R_A) out to <physvol> with passive=True
+    pv = root_rel.find("./structure/volume[@name='world']/physvol")
+    pv_pos = root_rel.find(f"./define/position[@name='{pv.find('positionref').attrib['ref']}']")
+    pv_rot = root_rel.find(f"./define/rotation[@name='{pv.find('rotationref').attrib['ref']}']")
+    assert [float(pv_pos.attrib[k]) for k in ("x", "y", "z")] == pytest.approx([10.0, 0.0, 0.0], abs=1e-7)
+    rx, ry, rz = (float(pv_rot.attrib[k]) for k in ("x", "y", "z"))
+    # R_A is +90 deg around Z => passive=True gives R_A^T = Rz(-90)
+    assert np.allclose(_rot_xyz(rx, ry, rz).T, _rot_xyz(0.0, 0.0, 90.0), atol=1e-7)
+
+
+def test_gdml_scale_volume_bboxes_cell_transform_and_write(tmp_path):
+    # volume_bboxes looked up on Volume BEFORE unwrapping node.boolean
+    cyl_vol = Volume(-CylinderParallelToZAxis(0, 0, 1.0))
+    tight_bbox = BoundingBox(-2.0, 2.0, -2.0, 2.0, -3.0, 3.0)
+    tr_cell = Transform(
+        lateral=(5.0, 0.0, 0.0),
+        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),  # +90 deg around Z
+    )
+    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    cell = Cell(volume=cyl_vol, material=mat, name="rod", transform=tr_cell)
+    model = Model(cells=[cell])
+
+    out_path = tmp_path / "nested" / "rod.gdml"
+    write_gdml(model, out_path, volume_bboxes={id(cyl_vol): tight_bbox}, lunit="mm", scale=10.0)
+    assert out_path.exists()
+
+    root = ET.fromstring(out_path.read_text())
+    _assert_valid_gdml_structure_and_ids(root)
+    tube = root.find("./solids/tube")
+    assert tube is not None and tube.attrib["lunit"] == "mm"
+    assert float(tube.attrib["rmax"]) == pytest.approx(10.0)
+    # Length comes from tight_bbox (diagonal ~ sqrt(16+16+36) = 8.246) * 10, NOT ±1000 default (~3464 * 10)
+    assert float(tube.attrib["z"]) < 200.0
+
+    # Physvol position is scaled (50, 0, 0) and passive rotation reconstructs +90 deg around Z
+    pv = root.find("./structure/volume[@name='world']/physvol")
+    pv_pos = root.find(f"./define/position[@name='{pv.find('positionref').attrib['ref']}']")
+    assert float(pv_pos.attrib["x"]) == pytest.approx(50.0)
+    assert pv_pos.attrib["unit"] == "mm"
+    pv_rot = root.find(f"./define/rotation[@name='{pv.find('rotationref').attrib['ref']}']")
+    rx, ry, rz = (float(pv_rot.attrib[k]) for k in ("x", "y", "z"))
+    assert np.allclose(_rot_xyz(rx, ry, rz).T, _rot_xyz(0.0, 0.0, 90.0), atol=1e-7)
+
+    # World box encloses transformed cell centered at x=50 mm
+    w_ref = root.find("./structure/volume[@name='world']/solidref").attrib["ref"]
+    w_box = root.find(f"./solids/box[@name='{w_ref}']")
+    assert float(w_box.attrib["x"]) > 120.0
+
+    # Idempotent to_string() and aunit="rad"
+    exporter = GDMLExporter(model, volume_bboxes={id(cyl_vol): tight_bbox}, lunit="mm", aunit="rad", scale=10.0)
+    xml_rad = exporter.to_string()
+    assert xml_rad == exporter.to_string()
+    root_rad = ET.fromstring(xml_rad)
+    _assert_valid_gdml_structure_and_ids(root_rad)
+    tube_rad = root_rad.find("./solids/tube")
+    assert tube_rad.attrib["aunit"] == "rad"
+    assert float(tube_rad.attrib["deltaphi"]) == pytest.approx(2.0 * math.pi)
+    rot_rad = root_rad.find("./define/rotation")
+    assert rot_rad is not None and rot_rad.attrib["unit"] == "rad"
+    assert float(rot_rad.attrib["z"]) == pytest.approx(-0.5 * math.pi)
+
+
+def test_gdml_halfspace_fallback_ellipsoid_eltube_cone_torus_and_errors():
+    # Ellipsoid x^2/4 + y^2/9 + z^2/16 - 1 <= 0, rotated by Transform
+    tr = Transform(
+        lateral=(1.0, 2.0, 3.0),
+        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),
+    )
+    gq_ell = GeneralQuadratic(a=0.25, b=1 / 9, c=1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0, transform=tr)
+    gq_ecyl = GeneralQuadratic(a=0.25, b=1 / 9, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    cone_single = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=-1) & +XPlane(-5.0)
+    cone_double = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=0) & +ZPlane(-3.0) & -ZPlane(3.0)
+    tor_plane = -ToriParralleltoZAxis(0, 0, 0, a=8.0, b=2.0, c=2.0) & +ZPlane(-1.0)
+
+    cells = [
+        Cell(volume=Volume(-gq_ell), name="ell"),
+        Cell(volume=Volume(-gq_ecyl), name="ecyl"),
+        Cell(volume=cone_single, name="cone_s"),
+        Cell(volume=cone_double, name="cone_d"),
+        Cell(volume=tor_plane, name="tor_p"),
+    ]
+    root = ET.fromstring(
+        model_to_gdml_string(Model(cells=cells), bbox=BoundingBox(-12, 12, -12, 12, -12, 12))
+    )
+    _assert_valid_gdml_structure_and_ids(root)
+
+    ell_el = root.find("./solids/ellipsoid")
+    assert ell_el is not None
+    assert sorted([float(ell_el.attrib[k]) for k in ("ax", "by", "cz")]) == pytest.approx([2.0, 3.0, 4.0], rel=1e-5)
+
+    eltube_el = root.find("./solids/eltube")
+    assert eltube_el is not None
+    assert sorted([float(eltube_el.attrib["dx"]), float(eltube_el.attrib["dy"])]) == pytest.approx([2.0, 3.0], rel=1e-5)
+    # dz is half-length (reach > half-diagonal of padded bbox)
+    assert float(eltube_el.attrib["dz"]) > 20.0
+
+    # cone_double uses a <union> of 2 <cone> nappes, plus cone_single has 1 <cone>
+    assert len(root.findall("./solids/cone")) == 3
+    assert root.find("./solids/union") is not None
+    assert root.find("./solids/torus") is not None
+
+    # Unsupported hyperboloid raises ValueError
+    gq_hyp = GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    with pytest.raises(ValueError, match="hyperboloid|not supported"):
+        GDMLExporter(Model(cells=[Cell(volume=Volume(-gq_hyp), name="bad")])).to_string()
