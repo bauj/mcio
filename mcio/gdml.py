@@ -266,12 +266,14 @@ class GDMLExporter:
         world_margin: float = 0.05,
         include_void_cells: bool = False,
     ) -> None:
-        if scale <= 0.0:
-            raise ValueError(f"scale must be positive, got {scale}")
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise ValueError(f"scale must be finite and positive, got {scale}")
         if aunit not in ("deg", "rad"):
             raise ValueError(f"Unsupported aunit {aunit!r}; expected 'deg' or 'rad'")
-        if world_margin < 0.0:
-            raise ValueError(f"world_margin must be non-negative, got {world_margin}")
+        if not math.isfinite(world_margin) or world_margin < 0.0:
+            raise ValueError(
+                f"world_margin must be finite and non-negative, got {world_margin}"
+            )
 
         self.model = model
         self.bbox = bbox
@@ -898,7 +900,13 @@ class GDMLExporter:
 
             mat_tag = XMLTag("material", attributes={"name": mat_name})
             mat_tag.add_child(
-                XMLTag("D", attributes={"value": _fmt(mat.density), "unit": "g/cm3"})
+                XMLTag(
+                    "D",
+                    attributes={
+                        "value": _fmt(mat._gdml_density_g_cm3()),
+                        "unit": "g/cm3",
+                    },
+                )
             )
             for iso, weight_frac in mat._gdml_weight_fractions().items():
                 mat_tag.add_child(

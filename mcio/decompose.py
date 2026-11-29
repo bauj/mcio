@@ -811,6 +811,7 @@ class Decomposer:
             Fractional margin added around placed solids for the world box, by
             default 0.05.
         """
+        model = self.model
         volume_bboxes: dict[int, BoundingBox] = {}
         for ds in self._decomposition_solids:
             orig_bbox = getattr(ds, "_solid_original_bounding_box", None)
@@ -825,9 +826,11 @@ class Decomposer:
                 ss_bbox = getattr(ss, "bounding_box", None)
                 if ss_vol is not None and ss_bbox is not None:
                     volume_bboxes[id(ss_vol)] = ss_bbox
+                    if isinstance(ss_vol, Volume):
+                        volume_bboxes[id(ss_vol.boolean)] = ss_bbox
 
         write_gdml(
-            self.model,
+            model,
             output_filename,
             volume_bboxes=volume_bboxes,
             lunit=lunit,

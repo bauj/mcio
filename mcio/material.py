@@ -769,6 +769,46 @@ class Material(SerialisableFromDict):
             return {}
         return {iso: weight / total for iso, weight in weights.items()}
 
+    def _gdml_density_g_cm3(self) -> float:
+        """Return material density in ``g/cm3``, converting ``atoms/barn-cm``."""
+        if self.density_unit in ("g/cc", "g/cm3"):
+            return float(self.density)
+        if self.density_unit != "atoms/barn-cm":
+            raise ValueError(
+                f"Unsupported density_unit for GDML export: {self.density_unit!r}"
+            )
+
+        isotopes = self._combine_isotopes()
+        total = sum(isotopes.values()) if isotopes else 0.0
+        if not isotopes or total <= 0.0:
+            raise ValueError(
+                "density_unit='atoms/barn-cm' requires a non-empty composition "
+                "with positive total to convert to 'g/cm3'"
+            )
+
+        if self.fraction_type == "ao":
+            mean_molar_mass = (
+                sum(frac * RELATIVE_ATOMIC_MASS[iso] for iso, frac in isotopes.items())
+                / total
+            )
+        elif self.fraction_type == "wo":
+            total_moles = sum(
+                frac / RELATIVE_ATOMIC_MASS[iso] for iso, frac in isotopes.items()
+            )
+            if total_moles <= 0.0:
+                raise ValueError(
+                    "density_unit='atoms/barn-cm' requires a non-empty composition "
+                    "with positive total to convert to 'g/cm3'"
+                )
+            mean_molar_mass = total / total_moles
+        else:
+            raise ValueError(
+                f"Unsupported fraction_type for GDML export: {self.fraction_type!r}"
+            )
+
+        # 0.602214076 is Avogadro's constant in 10^24 mol^-1
+        return float(self.density) * mean_molar_mass / 0.602214076
+
     @property
     def gdml_xml_tag(self) -> XMLTag:
         """GDML ``material`` XML tag with density and isotopic weight fractions.
@@ -780,7 +820,10 @@ class Material(SerialisableFromDict):
         """
         material_tag = XMLTag("material", attributes={"name": self._gdml_material_name()})
         material_tag.add_child(
-            XMLTag("D", attributes={"value": str(self.density), "unit": "g/cm3"})
+            XMLTag(
+                "D",
+                attributes={"value": str(self._gdml_density_g_cm3()), "unit": "g/cm3"},
+            )
         )
         for isotope, weight_fraction in self._gdml_weight_fractions().items():
             material_tag.add_child(
