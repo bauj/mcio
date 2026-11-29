@@ -71,6 +71,7 @@ from .decomposesolid import (
     generate_mcio_void_octree,
 )
 from .decomposevoid import VoidOctreeFaces
+from .gdml import write_gdml
 from .geometric import BoundingBox
 from .material import Material, _material_lookup, _materials_from_json
 from .model import Model
@@ -92,6 +93,7 @@ from .table import Table
 from .tally import Tally, VolumeFluenceTally
 from .universe import Universe
 from .utils import check_folder_exists_for_file_path, in_notebook
+from .volume import And, HalfVolume, Or, Volume
 
 if TYPE_CHECKING:
     from OCP.TDF import TDF_Label
@@ -761,6 +763,62 @@ class Decomposer:
 
         return self._model
 
+    def write_gdml(
+        self,
+        output_filename: str | os.PathLike,
+        *,
+        lunit: str = "cm",
+        aunit: str = "deg",
+        scale: float = 1.0,
+        world_margin: float = 0.05,
+    ) -> None:
+        """Write the decomposed model as a GDML file.
+
+        Forwards per-split-solid and per-solid bounding boxes from
+        ``self._decomposition_solids`` so half-space clipping uses actual solid
+        extents rather than the default ``[-1000, 1000]^3`` box.
+
+        Parameters
+        ----------
+        output_filename : str | os.PathLike
+            Output file path.
+        lunit : str, optional
+            GDML length unit attribute, by default ``"cm"``.
+        aunit : str, optional
+            GDML angle unit attribute (``"deg"`` or ``"rad"``), by default
+            ``"deg"``.
+        scale : float, optional
+            Scale factor applied to model coordinates/dimensions, by default
+            1.0.
+        world_margin : float, optional
+            Fractional margin added around placed solids for the world box, by
+            default 0.05.
+        """
+        volume_bboxes: dict[int, BoundingBox] = {}
+        for ds in self._decomposition_solids:
+            orig_bbox = getattr(ds, "_solid_original_bounding_box", None)
+            cell = getattr(ds, "mcio_cell", None)
+            if cell is not None and cell.volume is not None and orig_bbox is not None:
+                volume_bboxes[id(cell.volume)] = orig_bbox
+            ds_vol = getattr(ds, "volume", None)
+            if isinstance(ds_vol, (Volume, HalfVolume, And, Or)) and orig_bbox is not None:
+                volume_bboxes[id(ds_vol)] = orig_bbox
+            for ss in getattr(ds, "split_solids", None) or ():
+                ss_vol = getattr(ss, "volume", None)
+                ss_bbox = getattr(ss, "bounding_box", None)
+                if ss_vol is not None and ss_bbox is not None:
+                    volume_bboxes[id(ss_vol)] = ss_bbox
+
+        write_gdml(
+            self.model,
+            output_filename,
+            volume_bboxes=volume_bboxes,
+            lunit=lunit,
+            aunit=aunit,
+            scale=scale,
+            world_margin=world_margin,
+        )
+
     def tallies_from_json(self, input_path: str | pathlib.Path | os.PathLike) -> None:
         """Create tallies from a JSON file and add them to the model.
 
@@ -1208,19 +1266,23 @@ class Decomposer:
         time_total = time.time() - time_start
         logger.debug(f"Decomposer() - map of duplicated - time take = {time_total:.2e}")
 
-        # generate void cells
-        logger.debug("VoidOctree() - getting .mcio_cells")
-        time_start = time.time()
-        cells_voids = self.void_octree.mcio_cells
-        time_total = time.time() - time_start
-        logger.debug(
-            f"VoidOctree() - .mcio_cells generated - time taken = {time_total:.2e}"
-        )
+        # generate void cells and stochastic volume source if void octree exists
+        if self._void_octree is not None:
+            logger.debug("VoidOctree() - getting .mcio_cells")
+            time_start = time.time()
+            cells_voids = self.void_octree.mcio_cells
+            time_total = time.time() - time_start
+            logger.debug(
+                f"VoidOctree() - .mcio_cells generated - time taken = {time_total:.2e}"
+            )
 
-        # add stochastic volume source
-        source = SphericalStochasticVolumeSource(
-            spherical_surface=self.void_octree.surf_stochastic_volume_sphere
-        )
+            # add stochastic volume source
+            source = SphericalStochasticVolumeSource(
+                spherical_surface=self.void_octree.surf_stochastic_volume_sphere
+            )
+        else:
+            cells_voids = []
+            source = None
 
         # add tallies for stochastic volume check
         tallies = [

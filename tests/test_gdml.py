@@ -1323,3 +1323,110 @@ def test_model_gdml_string_and_package_export():
     root = ET.fromstring(xml)
     _assert_valid_gdml_structure_and_ids(root)
     assert "xmls:gdml" not in root.attrib
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Decomposer generate_void=False and Decomposer.write_gdml()
+# ---------------------------------------------------------------------------
+
+
+def test_decomposer_generate_mcio_model_without_void_octree(monkeypatch):
+    from types import SimpleNamespace
+    import mcio.decompose as decompose_mod
+    from mcio.cell import Cell
+    from mcio.decompose import Decomposer
+    from mcio.source import Point
+
+    def _fail_void_octree(*args, **kwargs):
+        raise AssertionError("generate_mcio_void_octree must not be called when _void_octree is None")
+
+    monkeypatch.setattr(decompose_mod, "generate_mcio_void_octree", _fail_void_octree)
+
+    mat = Material(name="Iron", density=7.87, composition={"Fe": 1.0}, fraction_type="wo")
+    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    cell = Cell(volume=box_vol, material=mat, name="block")
+    bbox = BoundingBox(-1.0, 1.0, -2.0, 2.0, -3.0, 3.0)
+
+    dec = Decomposer()
+    assert dec._void_octree is None
+    dec._decomposition_solids = [
+        SimpleNamespace(
+            mcio_cell=cell,
+            _solid_original_bounding_box=bbox,
+            name="block",
+            structure_in_input_file=["assy", "block"],
+            _volume_original_solid=48.0,
+            split_solids=[SimpleNamespace(volume=box_vol, bounding_box=bbox)],
+        )
+    ]
+
+    model = dec.model
+    assert dec._void_octree is None
+    assert len(model.cells) == 1
+    assert model.cells[0] is cell
+    assert isinstance(model.source, Point)
+
+
+def test_decomposer_write_gdml_forwards_volume_bboxes_and_units(tmp_path):
+    from types import SimpleNamespace
+    from mcio.cell import Cell
+    from mcio.decompose import Decomposer
+
+    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    # Non-recognized half-space intersection (infinite along Z and +X unless clipped)
+    cyl_halfspace = -CylinderParallelToZAxis(x0=0.0, y0=0.0, radius=1.0) & +XPlane(-0.5)
+    tight_bbox = BoundingBox(-0.5, 1.0, -1.0, 1.0, -2.0, 2.0)
+    cell = Cell(volume=cyl_halfspace, material=mat, name="rod_cut")
+
+    dec = Decomposer()
+    dec._decomposition_solids = [
+        SimpleNamespace(
+            mcio_cell=cell,
+            _solid_original_bounding_box=BoundingBox(-500.0, 500.0, -500.0, 500.0, -500.0, 500.0),
+            name="rod_cut",
+            structure_in_input_file=["rod_cut"],
+            _volume_original_solid=10.0,
+            split_solids=[
+                SimpleNamespace(volume=cyl_halfspace, bounding_box=tight_bbox),
+                SimpleNamespace(volume=None, bounding_box=tight_bbox),
+                SimpleNamespace(volume=cyl_halfspace, bounding_box=None),
+            ],
+        )
+    ]
+
+    gdml_path = tmp_path / "decomposed" / "rod_cut.gdml"
+    dec.write_gdml(gdml_path, lunit="mm", scale=10.0)
+    assert gdml_path.exists()
+
+    root = ET.fromstring(gdml_path.read_text())
+    _assert_valid_gdml_structure_and_ids(root)
+
+    pvs = root.findall("./structure/volume[@name='world']/physvol")
+    assert len(pvs) == 1
+
+    tube = root.find("./solids/tube")
+    assert tube is not None and tube.attrib["lunit"] == "mm"
+    assert float(tube.attrib["rmax"]) == pytest.approx(10.0)
+    # Clipped by tight_bbox (diagonal ~ sqrt(1.5^2 + 2^2 + 4^2) = 4.717 -> 47.17 mm),
+    # NOT ±1000 default (~34640 mm).
+    assert float(tube.attrib["z"]) < 200.0
+
+    # Also guard when split_solids is None
+    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-1) & -YPlane(1) & +ZPlane(-1) & -ZPlane(1)
+    cell2 = Cell(volume=box_vol, material=mat, name="cube")
+    dec2 = Decomposer()
+    dec2._decomposition_solids = [
+        SimpleNamespace(
+            mcio_cell=cell2,
+            _solid_original_bounding_box=BoundingBox(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
+            name="cube",
+            structure_in_input_file=["cube"],
+            _volume_original_solid=8.0,
+            split_solids=None,
+        )
+    ]
+    gdml_path2 = tmp_path / "decomposed" / "cube.gdml"
+    dec2.write_gdml(gdml_path2)
+    assert gdml_path2.exists()
+    root2 = ET.fromstring(gdml_path2.read_text())
+    _assert_valid_gdml_structure_and_ids(root2)
