@@ -12,7 +12,7 @@ def test_decomposer_no_void_write_gdml(tmp_path):
     part = cq.Workplane("XY").box(10, 10, 10).faces(">Z").workplane().hole(4)
     cq.exporters.export(part, str(step_path))
 
-    dec = Decomposer([step_path])
+    dec = Decomposer([str(step_path)])
     dec.run(cores=1, generate_void=False)
 
     gdml_path = tmp_path / "block_with_hole.gdml"
