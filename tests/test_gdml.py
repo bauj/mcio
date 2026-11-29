@@ -1430,3 +1430,185 @@ def test_decomposer_write_gdml_forwards_volume_bboxes_and_units(tmp_path):
     assert gdml_path2.exists()
     root2 = ET.fromstring(gdml_path2.read_text())
     _assert_valid_gdml_structure_and_ids(root2)
+
+
+# ---------------------------------------------------------------------------
+# Final review fixes: multi-SplitSolid bboxes, atoms/barn-cm, non-finite args
+# ---------------------------------------------------------------------------
+
+
+def test_decomposer_write_gdml_multi_split_solid_volume_bboxes(tmp_path):
+    from types import SimpleNamespace
+    from mcio.decompose import Decomposer
+
+    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+
+    # Two non-recognized half-space split solids with distinct tight bounding boxes
+    ss0_vol = -CylinderParallelToZAxis(x0=0.0, y0=0.0, radius=1.0) & +XPlane(-0.5)
+    ss0_bbox = BoundingBox(-0.5, 1.0, -1.0, 1.0, -2.0, 2.0)
+
+    ss1_vol = -CylinderParallelToZAxis(x0=10.0, y0=0.0, radius=2.0) & +XPlane(9.0)
+    ss1_bbox = BoundingBox(9.0, 12.0, -2.0, 2.0, -10.0, 10.0)
+
+    wide_bbox = BoundingBox(-500.0, 500.0, -500.0, 500.0, -500.0, 500.0)
+
+    class _LazyCellDS:
+        def __init__(self) -> None:
+            self._cell: Cell | None = None
+            self._solid_original_bounding_box = wide_bbox
+            self.name = "multi_split"
+            self.structure_in_input_file = ["multi_split"]
+            self._volume_original_solid = 20.0
+            self.split_solids = [
+                SimpleNamespace(volume=ss0_vol, bounding_box=ss0_bbox),
+                SimpleNamespace(volume=ss1_vol, bounding_box=ss1_bbox),
+            ]
+
+        @property
+        def mcio_cell(self) -> Cell:
+            if self._cell is None:
+                self._cell = Cell(
+                    volume=ss0_vol | ss1_vol,
+                    material=mat,
+                    name="multi_split",
+                )
+            return self._cell
+
+    dec = Decomposer()
+    dec._decomposition_solids = [_LazyCellDS()]
+
+    gdml_path = tmp_path / "decomposed" / "multi_split.gdml"
+    dec.write_gdml(gdml_path)
+    assert gdml_path.exists()
+
+    root = ET.fromstring(gdml_path.read_text())
+    _assert_valid_gdml_structure_and_ids(root)
+
+    def _expected_tube_z(b: BoundingBox) -> float:
+        pad = max(0.01 * max(b.x_length, b.y_length, b.z_length, 0.0), 1e-3)
+        padded = b + pad
+        diag = math.sqrt(padded.x_length**2 + padded.y_length**2 + padded.z_length**2)
+        return 2.0 * max(1.01 * 0.5 * diag, 1e-3)
+
+    tubes_by_rmax = {
+        round(float(el.attrib["rmax"]), 6): float(el.attrib["z"])
+        for el in root.findall("./solids/tube")
+    }
+    assert set(tubes_by_rmax) == {1.0, 2.0}
+    assert tubes_by_rmax[1.0] == pytest.approx(_expected_tube_z(ss0_bbox), rel=1e-6)
+    assert tubes_by_rmax[2.0] == pytest.approx(_expected_tube_z(ss1_bbox), rel=1e-6)
+    assert tubes_by_rmax[1.0] < 10.0
+    assert tubes_by_rmax[2.0] < 30.0
+
+
+def test_material_gdml_atoms_per_barn_cm_conversion_and_errors():
+    from mcio.data import RELATIVE_ATOMIC_MASS
+
+    avogadro_barn_cm = 0.602214076
+    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-1) & -YPlane(1) & +ZPlane(-1) & -ZPlane(1)
+
+    # Pure C12 (ao and wo) at 0.1 atoms/barn-cm
+    n_c12 = 0.1
+    expected_c12 = n_c12 * RELATIVE_ATOMIC_MASS["C12"] / avogadro_barn_cm
+    for frac_type in ("ao", "wo"):
+        m_c12 = Material(
+            name=f"Graphite_{frac_type}",
+            density=n_c12,
+            composition={"C12": 1.0},
+            fraction_type=frac_type,
+            density_unit="atoms/barn-cm",
+        )
+        d_tag = ET.fromstring(m_c12.gdml_xml_tag.as_string).find("D")
+        assert d_tag is not None and d_tag.attrib["unit"] == "g/cm3"
+        assert float(d_tag.attrib["value"]) == pytest.approx(expected_c12, rel=1e-9)
+
+        model_root = ET.fromstring(
+            model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=m_c12, name="c12")]))
+        )
+        d_model = model_root.find(f"./materials/material[@name='Graphite_{frac_type}']/D")
+        assert d_model is not None and d_model.attrib["unit"] == "g/cm3"
+        assert float(d_model.attrib["value"]) == pytest.approx(expected_c12, rel=1e-9)
+
+    # H2O in ao (2 H1 : 1 O16) and equivalent weight fractions in wo
+    n_h2o = 0.1
+    m_h1 = RELATIVE_ATOMIC_MASS["H1"]
+    m_o16 = RELATIVE_ATOMIC_MASS["O16"]
+    mean_m_h2o = (2.0 * m_h1 + 1.0 * m_o16) / 3.0
+    expected_h2o = n_h2o * mean_m_h2o / avogadro_barn_cm
+
+    m_h2o_ao = Material(
+        name="WaterAO",
+        density=n_h2o,
+        composition={"H1": 2.0, "O16": 1.0},
+        fraction_type="ao",
+        density_unit="atoms/barn-cm",
+    )
+    m_h2o_wo = Material(
+        name="WaterWO",
+        density=n_h2o,
+        composition={"H1": 2.0 * m_h1, "O16": 1.0 * m_o16},
+        fraction_type="wo",
+        density_unit="atoms/barn-cm",
+    )
+
+    for mat in (m_h2o_ao, m_h2o_wo):
+        d_tag = ET.fromstring(mat.gdml_xml_tag.as_string).find("D")
+        assert d_tag is not None and d_tag.attrib["unit"] == "g/cm3"
+        assert float(d_tag.attrib["value"]) == pytest.approx(expected_h2o, rel=1e-9)
+
+        model_root = ET.fromstring(
+            model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=mat, name="water")]))
+        )
+        d_model = model_root.find(f"./materials/material[@name='{mat.name}']/D")
+        assert d_model is not None and d_model.attrib["unit"] == "g/cm3"
+        assert float(d_model.attrib["value"]) == pytest.approx(expected_h2o, rel=1e-9)
+
+    # Empty or zero-total composition cannot convert atoms/barn-cm to g/cm3
+    for comp in ({}, {"C12": 0.0}):
+        m_empty = Material(
+            name="BadEmpty",
+            density=0.1,
+            composition=comp,
+            fraction_type="ao",
+            density_unit="atoms/barn-cm",
+        )
+        with pytest.raises(ValueError, match="atoms/barn-cm"):
+            _ = m_empty.gdml_xml_tag
+        with pytest.raises(ValueError, match="atoms/barn-cm"):
+            model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=m_empty, name="bad")]))
+
+    # g/cc passes through directly; mutated unsupported density_unit raises ValueError
+    m_gcc = Material(name="LeadGCC", density=11.34, composition={"Pb": 1.0}, density_unit="g/cc")
+    d_gcc = ET.fromstring(m_gcc.gdml_xml_tag.as_string).find("D")
+    assert d_gcc is not None and d_gcc.attrib["unit"] == "g/cm3"
+    assert float(d_gcc.attrib["value"]) == pytest.approx(11.34)
+
+    m_gcc.density_unit = "kg/m3"
+    with pytest.raises(ValueError, match="Unsupported density_unit"):
+        _ = m_gcc.gdml_xml_tag
+    with pytest.raises(ValueError, match="Unsupported density_unit"):
+        model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=m_gcc, name="bad_unit")]))
+
+
+def test_gdml_exporter_rejects_nonfinite_scale_and_world_margin():
+    empty_model = Model(cells=[])
+    for bad_scale in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="scale"):
+            GDMLExporter(empty_model, scale=bad_scale)
+
+    for bad_margin in (-0.01, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="world_margin"):
+            GDMLExporter(empty_model, world_margin=bad_margin)
+
+    # Zero world_margin remains valid
+    exp = GDMLExporter(empty_model, world_margin=0.0)
+    assert exp.world_margin == 0.0
+
+
+def test_recognize_and_primitive_type_annotation_includes_half_volume():
+    from typing import get_type_hints
+    from mcio.volume import HalfVolume
+
+    hints = get_type_hints(recognize_and_primitive)
+    assert hints["and_vol"] == (And | Volume | HalfVolume)
+

@@ -904,11 +904,14 @@ _RECOGNIZERS = (
 )
 
 
-def recognize_and_primitive(and_vol: And | Volume, tol: float = 1e-5) -> RecognizedPrimitive | None:
-    """Recognize an MCIO ``And`` (or ``Volume`` wrapping one) as a native GDML primitive.
+def recognize_and_primitive(
+    and_vol: And | Volume | HalfVolume, tol: float = 1e-5
+) -> RecognizedPrimitive | None:
+    """Recognize an MCIO ``And``, ``Volume``, or ``HalfVolume`` as a native GDML primitive.
 
-    Returns ``None`` if the expression is not an ``And``, contains an ``Or`` or
-    unsupported surface, or fails any geometric invariant for R1--R6.
+    Returns ``None`` if the expression is not an ``And`` or ``HalfVolume``,
+    contains an ``Or`` or unsupported surface, or fails any geometric invariant
+    for R1--R6.
     """
     node = and_vol.boolean if isinstance(and_vol, Volume) else and_vol
 
