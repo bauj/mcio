@@ -17,7 +17,13 @@ from mcio.gdml_canonical import (
     half_volume_to_canonical,
     transform_to_rt,
 )
-from mcio.macrobody import RectangularParallelepiped
+from mcio.gdml_primitives import (
+    RecognizedPrimitive,
+    recognize_and_primitive,
+    recognize_macrobody_primitive,
+)
+from mcio.geometric import BoundingBox
+from mcio.macrobody import Box, RectangularParallelepiped, RightCircularCylinder
 from mcio.surface import (
     ConeOnXAxis,
     ConeOnYAxis,
@@ -46,10 +52,12 @@ from mcio.surface import (
     ZPlane,
 )
 from mcio.transform import Transform
+from mcio.volume import And, Or, Volume
 
 
-def test_no_ocp_or_cadquery_imports():
-    src = Path(__file__).resolve().parent.parent / "mcio" / "gdml_canonical.py"
+@pytest.mark.parametrize("filename", ["gdml_canonical.py", "gdml_primitives.py"])
+def test_no_ocp_or_cadquery_imports(filename):
+    src = Path(__file__).resolve().parent.parent / "mcio" / filename
     tree = ast.parse(src.read_text())
     imported = set()
     for node in ast.walk(tree):
@@ -413,3 +421,398 @@ def test_deduplicate_canonical_planes_and_curved():
     )
     ec3 = CanonEllipticCylinder(origin=np.array([1.0, 2.0, 0.0]), axes=np.eye(3), rx=2.0, ry=4.0, inside=True)
     assert len(deduplicate_canonical([ec1, ec2, ec3])) == 2
+
+
+def _assert_so3(R: np.ndarray) -> None:
+    assert R.shape == (3, 3)
+    assert np.allclose(R @ R.T, np.eye(3), atol=1e-9)
+    assert math.isclose(float(np.linalg.det(R)), 1.0, abs_tol=1e-9)
+
+
+def test_recognize_box_axis_aligned_and_rotated():
+    vol = +XPlane(-2) & -XPlane(6) & +YPlane(0) & -YPlane(4) & +ZPlane(-1) & -ZPlane(5)
+    prim = recognize_and_primitive(vol)
+    assert isinstance(prim, RecognizedPrimitive) and prim.tag == "box"
+    assert sorted([prim.attrs["x"], prim.attrs["y"], prim.attrs["z"]]) == pytest.approx([4.0, 6.0, 8.0])
+    assert np.allclose(prim.translation, [2.0, 2.0, 2.0])
+    _assert_so3(prim.rotation)
+    assert prim.bbox.minimums == pytest.approx((-2.0, 0.0, -1.0))
+    assert prim.bbox.maximums == pytest.approx((6.0, 4.0, 5.0))
+
+    # 45-degree rotated box in XY (passing And directly as well as Volume)
+    c = math.sqrt(0.5)
+    rot_box = (
+        -Plane(c, c, 0, 2.0) & +Plane(c, c, 0, -2.0)
+        & -Plane(-c, c, 0, 1.0) & +Plane(-c, c, 0, -1.0)
+        & -ZPlane(3.0) & +ZPlane(-3.0)
+    )
+    rprim = recognize_and_primitive(rot_box.boolean)
+    assert rprim is not None and rprim.tag == "box"
+    assert sorted([rprim.attrs["x"], rprim.attrs["y"], rprim.attrs["z"]]) == pytest.approx([2.0, 4.0, 6.0])
+    assert np.allclose(rprim.translation, [0.0, 0.0, 0.0])
+    _assert_so3(rprim.rotation)
+    # Bounding box extent in XY for rotated 4x2 box at 45 deg is (2*cos45 + 1*sin45) = 3*sqrt(0.5)
+    xy_ext = 3.0 * c
+    assert rprim.bbox.minimums == pytest.approx((-xy_ext, -xy_ext, -3.0))
+    assert rprim.bbox.maximums == pytest.approx((xy_ext, xy_ext, 3.0))
+
+    # Non-orthogonal 6-plane or open 6-plane set is NOT recognized as box
+    open_box = +XPlane(0) & +XPlane(1) & +YPlane(0) & -YPlane(2) & +ZPlane(0) & -ZPlane(2)
+    assert recognize_and_primitive(open_box) is None
+    empty_box = +XPlane(5) & -XPlane(2) & +YPlane(0) & -YPlane(2) & +ZPlane(0) & -ZPlane(2)
+    assert recognize_and_primitive(empty_box) is None
+
+
+def test_recognize_sphere_and_hollow_sphere():
+    p1 = recognize_and_primitive(And([-Sphere(1, 2, 3, 5.0)]))
+    assert p1 is not None and p1.tag == "sphere"
+    assert p1.attrs["rmin"] == pytest.approx(0.0) and p1.attrs["rmax"] == pytest.approx(5.0)
+    assert p1.attrs["startphi"] == pytest.approx(0.0) and p1.attrs["deltaphi"] == pytest.approx(360.0)
+    assert p1.attrs["starttheta"] == pytest.approx(0.0) and p1.attrs["deltatheta"] == pytest.approx(180.0)
+    assert np.allclose(p1.translation, [1, 2, 3])
+    _assert_so3(p1.rotation)
+    assert p1.bbox.minimums == pytest.approx((-4.0, -3.0, -2.0))
+    assert p1.bbox.maximums == pytest.approx((6.0, 7.0, 8.0))
+
+    p2 = recognize_and_primitive(-Sphere(1, 2, 3, 5.0) & +Sphere(1, 2, 3, 2.0))
+    assert p2 is not None and p2.tag == "sphere"
+    assert p2.attrs["rmin"] == pytest.approx(2.0) and p2.attrs["rmax"] == pytest.approx(5.0)
+
+    # Rejected sphere combinations: outside only, non-concentric, inner >= outer
+    assert recognize_and_primitive(And([+Sphere(0, 0, 0, 2.0)])) is None
+    assert recognize_and_primitive(-Sphere(0, 0, 0, 5.0) & +Sphere(1, 0, 0, 2.0)) is None
+    assert recognize_and_primitive(-Sphere(0, 0, 0, 2.0) & +Sphere(0, 0, 0, 5.0)) is None
+
+
+def test_recognize_tube_hollow_and_sector():
+    vol = (
+        -CylinderParallelToZAxis(0, 0, 5.0)
+        & +CylinderParallelToZAxis(0, 0, 2.0)
+        & +ZPlane(-3.0) & -ZPlane(7.0)
+        & +YPlane(0.0) & +XPlane(0.0)
+    )
+    prim = recognize_and_primitive(vol)
+    assert prim is not None and prim.tag == "tube"
+    assert prim.attrs["rmin"] == pytest.approx(2.0)
+    assert prim.attrs["rmax"] == pytest.approx(5.0)
+    assert prim.attrs["z"] == pytest.approx(10.0)
+    assert prim.attrs["startphi"] == pytest.approx(0.0)
+    assert prim.attrs["deltaphi"] == pytest.approx(90.0)
+    assert np.allclose(prim.translation, [0.0, 0.0, 2.0])
+    _assert_so3(prim.rotation)
+    # Local +X points along +X and +Y along +Y for 1st-quadrant wedge
+    assert np.allclose(prim.rotation @ np.array([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0])
+    assert np.allclose(prim.rotation @ np.array([0.0, 1.0, 0.0]), [0.0, 1.0, 0.0])
+
+    # Rotated 3D cylinder wedge in 2nd/3rd-quadrant angular range [120, 210] deg
+    tr = Transform(
+        lateral=(1.0, 2.0, 3.0),
+        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),
+    )
+    # Local wedge: phi in [120, 210] deg -> deltaphi = 90 deg
+    c120, s120 = math.cos(math.radians(120)), math.sin(math.radians(120))
+    c210, s210 = math.cos(math.radians(210)), math.sin(math.radians(210))
+    # Inward boundaries: at 120 deg inward is (-sin120, cos120), at 210 deg inward is (sin210, -cos210)
+    # Outward normals are opposite:
+    n_start = np.array([s120, -c120, 0.0])
+    n_end = np.array([-s210, c210, 0.0])
+    rot_tube = (
+        -CylinderParallelToZAxis(0, 0, 4.0, transform=tr)
+        & +ZPlane(-1.0, transform=tr)
+        & -ZPlane(5.0, transform=tr)
+        & -Plane(n_start[0], n_start[1], 0.0, 0.0, transform=tr)
+        & -Plane(n_end[0], n_end[1], 0.0, 0.0, transform=tr)
+    )
+    rprim = recognize_and_primitive(rot_tube)
+    assert rprim is not None and rprim.tag == "tube"
+    assert rprim.attrs["deltaphi"] == pytest.approx(90.0)
+    assert rprim.attrs["z"] == pytest.approx(6.0)
+    _assert_so3(rprim.rotation)
+    # Transform maps local +Z to world +Z, local +X to world +Y, local +Y to world -X
+    R_tr, t_tr = transform_to_rt(tr)
+    # Midpoint of local [120, 210] is 165 deg -> in world: R_tr @ [cos165, sin165, 2] + t_tr
+    mid_local_tube = np.array([3.0 * math.cos(math.radians(45)), 3.0 * math.sin(math.radians(45)), 0.0])
+    mid_world = rprim.rotation @ mid_local_tube + rprim.translation
+    expected_world = R_tr @ np.array([3.0 * math.cos(math.radians(165)), 3.0 * math.sin(math.radians(165)), 2.0]) + t_tr
+    assert np.allclose(mid_world, expected_world, atol=1e-6)
+
+    # Reject unbounded cylinder, single radial plane (180 deg), and offset radial planes
+    assert recognize_and_primitive(And([-CylinderParallelToZAxis(0, 0, 5.0)])) is None
+    assert recognize_and_primitive(-CylinderParallelToZAxis(0, 0, 5.0) & +ZPlane(0) & -ZPlane(5) & +XPlane(0)) is None
+    assert recognize_and_primitive(
+        -CylinderParallelToZAxis(0, 0, 5.0) & +ZPlane(0) & -ZPlane(5) & +XPlane(1.0) & +YPlane(0.0)
+    ) is None
+
+
+def test_recognize_cone_valid_and_straddling_apex_rejected():
+    # Valid frustum above apex z=0: z in [2, 6], tan(theta)=0.5 -> rmax1=1, rmax2=3
+    vol = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1) & +ZPlane(2.0) & -ZPlane(6.0)
+    prim = recognize_and_primitive(vol)
+    assert prim is not None and prim.tag == "cone"
+    assert prim.attrs["rmin1"] == pytest.approx(0.0)
+    assert prim.attrs["rmin2"] == pytest.approx(0.0)
+    assert prim.attrs["rmax1"] == pytest.approx(1.0)
+    assert prim.attrs["rmax2"] == pytest.approx(3.0)
+    assert prim.attrs["z"] == pytest.approx(4.0)
+    assert prim.attrs["startphi"] == pytest.approx(0.0)
+    assert prim.attrs["deltaphi"] == pytest.approx(360.0)
+    assert np.allclose(prim.translation, [0.0, 0.0, 4.0])
+    _assert_so3(prim.rotation)
+    assert prim.bbox.minimums == pytest.approx((-3.0, -3.0, 2.0))
+    assert prim.bbox.maximums == pytest.approx((3.0, 3.0, 6.0))
+
+    # Review Focus #4: end planes straddling apex z=0 -> must return None
+    straddle = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=0) & +ZPlane(-2.0) & -ZPlane(2.0)
+    assert recognize_and_primitive(straddle) is None
+
+    # Wrong nappe for sheet=+1 -> must return None
+    wrong_nappe = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1) & +ZPlane(-6.0) & -ZPlane(-2.0)
+    assert recognize_and_primitive(wrong_nappe) is None
+
+    # Valid negative-side sheet=-1 frustum + radial sector
+    neg_nappe = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=-1)
+        & +ZPlane(-6.0) & -ZPlane(-2.0)
+        & +XPlane(0.0) & +YPlane(0.0)
+    )
+    nprim = recognize_and_primitive(neg_nappe)
+    assert nprim is not None and nprim.tag == "cone"
+    assert nprim.attrs["rmax1"] == pytest.approx(3.0)
+    assert nprim.attrs["rmax2"] == pytest.approx(1.0)
+    assert nprim.attrs["deltaphi"] == pytest.approx(90.0)
+
+    # Outer cone + inner coaxial cylinder bore (rmin <= rmax valid vs rmin > rmax rejected)
+    cone_with_bore = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
+        & +CylinderParallelToZAxis(0, 0, 1.0)
+        & +ZPlane(2.0) & -ZPlane(6.0)
+    )
+    bprim = recognize_and_primitive(cone_with_bore)
+    assert bprim is not None and bprim.tag == "cone"
+    assert bprim.attrs["rmin1"] == pytest.approx(1.0)
+    assert bprim.attrs["rmax1"] == pytest.approx(1.0)
+    assert bprim.attrs["rmin2"] == pytest.approx(1.0)
+    assert bprim.attrs["rmax2"] == pytest.approx(3.0)
+
+    bad_bore = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
+        & +CylinderParallelToZAxis(0, 0, 2.0)
+        & +ZPlane(2.0) & -ZPlane(6.0)
+    )
+    assert recognize_and_primitive(bad_bore) is None
+
+    # Outer cylinder + inner coaxial cone bore
+    cyl_with_cone_bore = (
+        -CylinderParallelToZAxis(0, 0, 4.0)
+        & +ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
+        & +ZPlane(2.0) & -ZPlane(6.0)
+    )
+    cprim = recognize_and_primitive(cyl_with_cone_bore)
+    assert cprim is not None and cprim.tag == "cone"
+    assert cprim.attrs["rmin1"] == pytest.approx(1.0) and cprim.attrs["rmax1"] == pytest.approx(4.0)
+    assert cprim.attrs["rmin2"] == pytest.approx(3.0) and cprim.attrs["rmax2"] == pytest.approx(4.0)
+
+
+def test_recognize_torus_and_sector():
+    vol = (
+        -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0)
+        & +ToriParralleltoZAxis(0, 0, 0, a=10.0, b=1.0, c=1.0)
+        & +XPlane(0.0) & +YPlane(0.0)
+    )
+    prim = recognize_and_primitive(vol)
+    assert prim is not None and prim.tag == "torus"
+    assert prim.attrs["rmin"] == pytest.approx(1.0)
+    assert prim.attrs["rmax"] == pytest.approx(3.0)
+    assert prim.attrs["rtor"] == pytest.approx(10.0)
+    assert prim.attrs["startphi"] == pytest.approx(0.0)
+    assert prim.attrs["deltaphi"] == pytest.approx(90.0)
+    _assert_so3(prim.rotation)
+    assert prim.bbox.minimums == pytest.approx((-13.0, -13.0, -3.0))
+    assert prim.bbox.maximums == pytest.approx((13.0, 13.0, 3.0))
+
+    # Full torus (0 planes)
+    full_tor = recognize_and_primitive(And([-ToriParralleltoZAxis(1, 2, 3, a=8.0, b=2.0, c=2.0)]))
+    assert full_tor is not None and full_tor.tag == "torus"
+    assert full_tor.attrs["rmin"] == pytest.approx(0.0)
+    assert full_tor.attrs["rmax"] == pytest.approx(2.0)
+    assert full_tor.attrs["rtor"] == pytest.approx(8.0)
+    assert full_tor.attrs["deltaphi"] == pytest.approx(360.0)
+    assert np.allclose(full_tor.translation, [1.0, 2.0, 3.0])
+
+    # Reject mismatched r_major and 1-plane torus
+    assert recognize_and_primitive(
+        -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0)
+        & +ToriParralleltoZAxis(0, 0, 0, a=9.0, b=1.0, c=1.0)
+    ) is None
+    assert recognize_and_primitive(
+        -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0) & +XPlane(0.0)
+    ) is None
+
+
+def _arb8_signed_area(attrs: dict[str, float], base_offset: int) -> float:
+    pts = [(attrs[f"v{i}x"], attrs[f"v{i}y"]) for i in range(1 + base_offset, 5 + base_offset)]
+    return 0.5 * sum(pts[i][0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * pts[i][1] for i in range(4))
+
+
+def test_recognize_arb8_trapezoid_and_5plane_wedge():
+    # 6-plane frustum (trapezoid): z in [-2, 2], x tapers with z
+    trd_vol = (
+        +ZPlane(-2.0) & -ZPlane(2.0)
+        & -Plane(1.0, 0.0, 0.25, 2.0) & -Plane(-1.0, 0.0, 0.25, 2.0)
+        & -Plane(0.0, 1.0, 0.0, 1.0) & -Plane(0.0, -1.0, 0.0, 1.0)
+    )
+    p_trd = recognize_and_primitive(trd_vol)
+    assert p_trd is not None and p_trd.tag == "arb8"
+    assert p_trd.attrs["dz"] == pytest.approx(2.0)
+    _assert_so3(p_trd.rotation)
+    assert _arb8_signed_area(p_trd.attrs, 0) < 0.0
+    assert _arb8_signed_area(p_trd.attrs, 4) < 0.0
+    # Verify bottom/top world vertices match the half-widths at z=-2 (x=+/-2.5) and z=+2 (x=+/-1.5)
+    bot_pts = [p_trd.rotation @ np.array([p_trd.attrs[f"v{i}x"], p_trd.attrs[f"v{i}y"], -2.0]) + p_trd.translation for i in range(1, 5)]
+    top_pts = [p_trd.rotation @ np.array([p_trd.attrs[f"v{i}x"], p_trd.attrs[f"v{i}y"], 2.0]) + p_trd.translation for i in range(5, 9)]
+    assert max(abs(p[0]) for p in bot_pts) == pytest.approx(2.5)
+    assert max(abs(p[0]) for p in top_pts) == pytest.approx(1.5)
+    assert p_trd.bbox.minimums == pytest.approx((-2.5, -1.0, -2.0))
+    assert p_trd.bbox.maximums == pytest.approx((2.5, 1.0, 2.0))
+
+    # 5-plane triangular prism (wedge): z in [0, 4], x >= 0, y >= 0, x + y <= 2
+    wedge = +ZPlane(0.0) & -ZPlane(4.0) & +XPlane(0.0) & +YPlane(0.0) & -Plane(1.0, 1.0, 0.0, 2.0)
+    p_wedge = recognize_and_primitive(wedge)
+    assert p_wedge is not None and p_wedge.tag == "arb8"
+    assert p_wedge.attrs["dz"] == pytest.approx(2.0)
+    # Check clockwise winding (signed area < 0) on bottom quad v1..v4 and top quad v5..v8
+    assert _arb8_signed_area(p_wedge.attrs, 0) < 0.0
+    assert _arb8_signed_area(p_wedge.attrs, 4) < 0.0
+    # Collapsed edge: v4 == v3 and v8 == v7
+    assert (p_wedge.attrs["v4x"], p_wedge.attrs["v4y"]) == pytest.approx(
+        (p_wedge.attrs["v3x"], p_wedge.attrs["v3y"])
+    )
+    assert (p_wedge.attrs["v8x"], p_wedge.attrs["v8y"]) == pytest.approx(
+        (p_wedge.attrs["v7x"], p_wedge.attrs["v7y"])
+    )
+    assert p_wedge.bbox.minimums == pytest.approx((0.0, 0.0, 0.0))
+    assert p_wedge.bbox.maximums == pytest.approx((2.0, 2.0, 4.0))
+
+    # Reject crossed/empty 6-plane set and 6-plane set with no anti-parallel bases
+    crossed = (
+        +ZPlane(-2.0) & -ZPlane(2.0)
+        & -Plane(1.0, 0.0, 2.0, 1.0) & -Plane(-1.0, 0.0, 2.0, 1.0)
+        & +YPlane(-1.0) & -YPlane(1.0)
+    )
+    assert recognize_and_primitive(crossed) is None
+
+    no_parallel_bases = (
+        +ZPlane(0.0)
+        & -Plane(1.0, 0.0, 0.2, 2.0) & -Plane(-1.0, 0.0, 0.2, 2.0)
+        & -Plane(0.0, 1.0, 0.2, 2.0) & -Plane(0.0, -1.0, 0.2, 2.0)
+        & -Plane(0.1, 0.1, 1.0, 2.0)
+    )
+    assert recognize_and_primitive(no_parallel_bases) is None
+
+
+def test_recognize_macrobodies():
+    rpp = recognize_macrobody_primitive(-RectangularParallelepiped(-1, 3, -2, 2, 0, 6))
+    assert rpp is not None and rpp.tag == "box"
+    assert [rpp.attrs["x"], rpp.attrs["y"], rpp.attrs["z"]] == pytest.approx([4.0, 4.0, 6.0])
+    assert np.allclose(rpp.translation, [1.0, 0.0, 3.0])
+
+    box = recognize_macrobody_primitive(-Box(1, 2, 3, 2, 0, 0, 0, 4, 0, 0, 0, 6))
+    assert box is not None and box.tag == "box"
+    assert [box.attrs["x"], box.attrs["y"], box.attrs["z"]] == pytest.approx([2.0, 4.0, 6.0])
+    assert np.allclose(box.translation, [2.0, 4.0, 6.0])
+    _assert_so3(box.rotation)
+
+    # Left-handed Box edges still produce det(R) == +1; non-orthogonal Box is rejected
+    lh_box = recognize_macrobody_primitive(-Box(0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, -6))
+    assert lh_box is not None and lh_box.tag == "box"
+    _assert_so3(lh_box.rotation)
+    assert np.allclose(lh_box.translation, [1.0, 2.0, -3.0])
+    assert recognize_macrobody_primitive(-Box(0, 0, 0, 2, 0, 0, 1, 2, 0, 0, 0, 3)) is None
+
+    rcc = recognize_macrobody_primitive(-RightCircularCylinder(0, 0, 0, 0, 0, 10, 3.0))
+    assert rcc is not None and rcc.tag == "tube"
+    assert rcc.attrs["rmin"] == pytest.approx(0.0)
+    assert rcc.attrs["rmax"] == pytest.approx(3.0)
+    assert rcc.attrs["z"] == pytest.approx(10.0)
+    assert rcc.attrs["deltaphi"] == pytest.approx(360.0)
+    assert np.allclose(rcc.translation, [0.0, 0.0, 5.0])
+    _assert_so3(rcc.rotation)
+
+    # +Macrobody skipped
+    assert recognize_macrobody_primitive(+RectangularParallelepiped(0, 1, 0, 1, 0, 1)) is None
+    assert recognize_and_primitive(And([+RectangularParallelepiped(0, 1, 0, 1, 0, 1)])) is None
+
+    # Macrobodies with Transform and inside multi-term And
+    tr = Transform(
+        lateral=(10.0, -5.0, 2.0),
+        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),
+    )
+    rcc_tr = recognize_macrobody_primitive(-RightCircularCylinder(0, 0, 0, 0, 0, 4, 2.0, transform=tr))
+    assert rcc_tr is not None and rcc_tr.tag == "tube"
+    assert np.allclose(rcc_tr.translation, [10.0, -5.0, 4.0])
+    _assert_so3(rcc_tr.rotation)
+
+    rpp_multi = -RectangularParallelepiped(0, 4, 0, 4, 0, 4) & -XPlane(4)
+    assert recognize_and_primitive(rpp_multi) is not None
+    assert recognize_and_primitive(rpp_multi).tag == "box"
+
+    rcc_sector = -RightCircularCylinder(0, 0, 0, 0, 0, 6, 3.0, transform=tr) & +XPlane(10.0) & +YPlane(-5.0)
+    rcc_sec_prim = recognize_and_primitive(rcc_sector)
+    assert rcc_sec_prim is not None and rcc_sec_prim.tag == "tube"
+    assert rcc_sec_prim.attrs["deltaphi"] == pytest.approx(90.0)
+    assert np.allclose(rcc_sec_prim.translation, [10.0, -5.0, 5.0])
+
+
+def test_recognize_transforms_skewed_arb8_and_fallbacks():
+    tr = Transform(
+        lateral=(1.0, 2.0, 3.0),
+        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),
+    )
+    # Skewed parallelepiped (non-orthogonal bases -> R1 rejects, R6 arb8 accepts)
+    skew = (
+        +ZPlane(0.0, transform=tr) & -ZPlane(2.0, transform=tr)
+        & +YPlane(0.0, transform=tr) & -YPlane(2.0, transform=tr)
+        & -Plane(1.0, 0.0, -0.5, 2.0, transform=tr) & -Plane(-1.0, 0.0, 0.5, 0.0, transform=tr)
+    )
+    p_skew = recognize_and_primitive(skew)
+    assert p_skew is not None and p_skew.tag == "arb8"
+    assert p_skew.attrs["dz"] == pytest.approx(1.0)
+    _assert_so3(p_skew.rotation)
+    assert _arb8_signed_area(p_skew.attrs, 0) < 0.0
+    assert _arb8_signed_area(p_skew.attrs, 4) < 0.0
+
+    # Rotated cone & rotated torus via Transform
+    cone_tr = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1, transform=tr) & +ZPlane(2.0, transform=tr) & -ZPlane(6.0, transform=tr)
+    p_cone_tr = recognize_and_primitive(cone_tr)
+    assert p_cone_tr is not None and p_cone_tr.tag == "cone"
+    assert np.allclose(p_cone_tr.translation, [1.0, 2.0, 7.0])
+    _assert_so3(p_cone_tr.rotation)
+
+    tor_tr = -ToriParralleltoZAxis(0, 0, 0, a=8.0, b=2.0, c=2.0, transform=tr) & +XPlane(1.0) & +YPlane(2.0)
+    p_tor_tr = recognize_and_primitive(tor_tr)
+    assert p_tor_tr is not None and p_tor_tr.tag == "torus"
+    assert p_tor_tr.attrs["deltaphi"] == pytest.approx(90.0)
+    assert np.allclose(p_tor_tr.translation, [1.0, 2.0, 3.0])
+    _assert_so3(p_tor_tr.rotation)
+
+    # X-extruded 5-plane wedge: bases on X, check all 8 world vertices lie inside all 5 half-spaces
+    x_wedge = +XPlane(1.0) & -XPlane(5.0) & +YPlane(0.0) & +ZPlane(0.0) & -Plane(0.0, 1.0, 1.0, 3.0)
+    p_xw = recognize_and_primitive(x_wedge)
+    assert p_xw is not None and p_xw.tag == "arb8"
+    assert p_xw.attrs["dz"] == pytest.approx(2.0)
+    _assert_so3(p_xw.rotation)
+    assert _arb8_signed_area(p_xw.attrs, 0) < 0.0
+    assert _arb8_signed_area(p_xw.attrs, 4) < 0.0
+    x_planes = [half_volume_to_canonical(hv) for hv in x_wedge.boolean.sub_booleans]
+    for idx in range(1, 9):
+        z_loc = -p_xw.attrs["dz"] if idx <= 4 else p_xw.attrs["dz"]
+        v_world = p_xw.rotation @ np.array([p_xw.attrs[f"v{idx}x"], p_xw.attrs[f"v{idx}y"], z_loc]) + p_xw.translation
+        for cp in x_planes:
+            assert float(cp.normal @ v_world) <= cp.d + 1e-6
+
+    # HalfVolume wrapped directly, Or, and unsupported GeneralQuadratic
+    assert recognize_and_primitive(-Sphere(0, 0, 0, 3.0)).tag == "sphere"
+    assert recognize_and_primitive(-Sphere(0, 0, 0, 2) | -Sphere(3, 0, 0, 2)) is None
+    assert recognize_and_primitive(
+        And([-GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)])
+    ) is None
