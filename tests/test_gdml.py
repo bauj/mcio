@@ -1,9 +1,12 @@
 import ast
 import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from mcio.material import Material, Materials
 
 from mcio.gdml_canonical import (
     CanonCone,
@@ -816,3 +819,73 @@ def test_recognize_transforms_skewed_arb8_and_fallbacks():
     assert recognize_and_primitive(
         And([-GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)])
     ) is None
+
+
+def test_material_gdml_wo_and_ao_conversion():
+    m_wo = Material(name="Steel", density=7.85, composition={"Fe": 0.7, "Cr": 0.3}, fraction_type="wo")
+    root = ET.fromstring(m_wo.gdml_xml_tag.as_string)
+    assert root.tag == "material" and root.attrib["name"] == "Steel"
+    d_el = root.find("D")
+    assert d_el is not None and float(d_el.attrib["value"]) == pytest.approx(7.85)
+    fracs = {f.attrib["ref"]: float(f.attrib["n"]) for f in root.findall("fraction")}
+    assert sum(fracs.values()) == pytest.approx(1.0, rel=1e-5)
+
+    # Atomic fraction H2O (2/3 H1, 1/3 O16) -> weight fraction O16 ~ 16/18 = 0.8889
+    m_ao = Material(name="Water", density=1.0, composition={"H1": 2.0, "O16": 1.0}, fraction_type="ao")
+    root_ao = ET.fromstring(m_ao.gdml_xml_tag.as_string)
+    fracs_ao = {f.attrib["ref"]: float(f.attrib["n"]) for f in root_ao.findall("fraction")}
+    assert fracs_ao["O16"] == pytest.approx(16.0 / (16.0 + 2 * 1.007825), rel=1e-2)
+    assert sum(fracs_ao.values()) == pytest.approx(1.0, rel=1e-5)
+
+
+def test_materials_gdml_deduplicates_isotopes_and_handles_dict():
+    m1 = Material(name="MatA", density=1.0, composition={"H1": 0.5, "O16": 0.5}, fraction_type="wo")
+    m2 = Material(name="MatB", density=2.0, composition={"H1": 0.2, "O16": 0.8}, fraction_type="wo")
+    mats = Materials({"a": m1, "b": m2})
+    root = ET.fromstring(mats.gdml_xml_tag.as_string)
+    assert root.tag == "materials"
+    iso_names = [el.attrib["name"] for el in root.findall("isotope")]
+    assert len(iso_names) == len(set(iso_names))  # deduplicated
+    mat_names = [el.attrib["name"] for el in root.findall("material")]
+    assert mat_names == ["MatA", "MatB"]
+
+
+def test_materials_gdml_isotope_attributes_elements_zaids_list_and_edge_cases():
+    m_elem = Material(name="Steel", density=7.85, composition={"Fe": 70.0, "Cr": 30.0}, fraction_type="wo")
+    m_zaid = Material(name="Fuel", density=10.5, composition={"92235": 0.05, "92238": 0.95}, fraction_type="ao")
+    m_unnamed = Material(density=1.0, composition={"H1": 1.0}, number=7)
+    m_empty = Material(name="VoidLike", density=0.0, composition={})
+
+    mats = Materials([m_elem, m_zaid, m_elem, m_unnamed, m_empty])
+    root = ET.fromstring(mats.gdml_xml_tag.as_string)
+    child_tags = [child.tag for child in root]
+    # All <isotope> definitions appear before <material> definitions
+    assert all(t in ("isotope", "material") for t in child_tags)
+    last_iso_idx = max(i for i, t in enumerate(child_tags) if t == "isotope")
+    first_mat_idx = min(i for i, t in enumerate(child_tags) if t == "material")
+    assert last_iso_idx < first_mat_idx
+
+    iso_by_name = {el.attrib["name"]: el for el in root.findall("isotope")}
+    assert {"Fe56", "Cr52", "U235", "U238", "H1"}.issubset(iso_by_name)
+    assert iso_by_name["U235"].attrib["Z"] == "92"
+    assert iso_by_name["U235"].attrib["N"] == "235"
+    atom = iso_by_name["U235"].find("atom")
+    assert atom is not None and atom.attrib["type"] == "A"
+    assert float(atom.attrib["value"]) == pytest.approx(235.0439, rel=1e-4)
+
+    # Every material <fraction ref=...> resolves to an emitted <isotope>
+    mat_names = [el.attrib["name"] for el in root.findall("material")]
+    assert mat_names == ["Steel", "Fuel", "m7", "VoidLike"]
+    for mat_el in root.findall("material"):
+        fracs = mat_el.findall("fraction")
+        if mat_el.attrib["name"] == "VoidLike":
+            assert fracs == []
+        else:
+            assert sum(float(f.attrib["n"]) for f in fracs) == pytest.approx(1.0, rel=1e-6)
+            for f in fracs:
+                assert f.attrib["ref"] in iso_by_name
+
+    # Dict-backed Materials.isotopes and Materials.elements work without error
+    mats_dict = Materials({"s": m_elem, "z": m_unnamed})
+    assert mats_dict.isotopes == ["H1"]
+    assert mats_dict.elements == ["Fe", "Cr"]

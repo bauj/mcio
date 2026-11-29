@@ -8,9 +8,10 @@ from CAD colour or ``_mN_`` structure labels.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 try:
     import openmc
@@ -741,17 +742,53 @@ class Material(SerialisableFromDict):
 
         return self._openmc_material
 
+    def _gdml_material_name(self) -> str:
+        """Return a non-empty GDML name for this material."""
+        if self.name:
+            return str(self.name)
+        if self.number is not None:
+            return f"m{self.number}"
+        return "material"
+
+    def _gdml_weight_fractions(self) -> dict[str, float]:
+        """Expand composition to isotopes and return normalised weight fractions."""
+        isotopes = self._combine_isotopes()
+        if not isotopes:
+            return {}
+
+        if self.fraction_type == "ao":
+            weights = {
+                iso: frac * RELATIVE_ATOMIC_MASS[iso]
+                for iso, frac in isotopes.items()
+            }
+        else:
+            weights = dict(isotopes)
+
+        total = sum(weights.values())
+        if total == 0.0:
+            return {}
+        return {iso: weight / total for iso, weight in weights.items()}
+
     @property
     def gdml_xml_tag(self) -> XMLTag:
-        """GDML ``material`` XML tag (currently with no attributes or children).
+        """GDML ``material`` XML tag with density and isotopic weight fractions.
 
         Returns
         -------
         XMLTag
-            Empty GDML material tag.
+            GDML ``material`` tag containing ``D`` and ``fraction`` children.
         """
-        attributes: dict[str, str] = {}
-        material_tag = XMLTag("material", attributes=attributes)
+        material_tag = XMLTag("material", attributes={"name": self._gdml_material_name()})
+        material_tag.add_child(
+            XMLTag("D", attributes={"value": str(self.density), "unit": "g/cm3"})
+        )
+        for isotope, weight_fraction in self._gdml_weight_fractions().items():
+            material_tag.add_child(
+                XMLTag(
+                    "fraction",
+                    attributes={"n": str(weight_fraction), "ref": isotope},
+                )
+            )
 
         return material_tag
 
@@ -792,23 +829,29 @@ class Materials:
 
     Parameters
     ----------
-    materials : list[Material]
+    materials : list[Material] | dict[Any, Material]
         Materials in the collection.
     """
 
-    def __init__(self, materials: list[Material]) -> None:
+    def __init__(self, materials: list[Material] | dict[Any, Material]) -> None:
         """Initialise the Materials collection."""
-        self._materials: list[Material] = materials
+        self._materials: list[Material] | dict[Any, Material] = materials
         self._isotopes: list[str] = []
         self._elements: list[str] = []
 
+    def _iter_materials(self) -> Iterator[Material]:
+        """Yield materials whether backed by a list or a dictionary."""
+        if isinstance(self._materials, dict):
+            return iter(self._materials.values())
+        return iter(self._materials)
+
     @property
-    def materials(self) -> list[Material]:
+    def materials(self) -> list[Material] | dict[Any, Material]:
         """Materials in the collection.
 
         Returns
         -------
-        list[Material]
+        list[Material] | dict[Any, Material]
             The materials.
         """
         return self._materials
@@ -822,11 +865,10 @@ class Materials:
         list[str]
             Isotopes, in order of appearance (duplicates are not removed).
         """
-        # extract all isotopes and order them by z and a
         isotopes = []
-        for material in self._materials:
+        for material in self._iter_materials():
             for component in material.composition.keys():
-                if component in RELATIVE_ATOMIC_MASS:
+                if component in ELEMENT_FROM_ISOTOPE:
                     isotopes.append(component)
 
         return isotopes
@@ -842,7 +884,7 @@ class Materials:
             removed).
         """
         elements = []
-        for material in self._materials:
+        for material in self._iter_materials():
             for component in material.composition.keys():
                 if component in ATOMIC_NUMBER:
                     elements.append(component)
@@ -851,57 +893,47 @@ class Materials:
 
     @property
     def gdml_xml_tag(self) -> XMLTag:
-        """GDML ``materials`` XML tag containing isotope and element tags.
+        """GDML ``materials`` XML tag with deduplicated isotopes and materials.
 
         Returns
         -------
         XMLTag
-            Materials tag with an ``isotope`` child per isotope and an
-            ``element`` child per element.
+            Materials tag containing deduplicated ``isotope`` definitions
+            followed by ``material`` definitions.
         """
         materials_tag = XMLTag("materials")
+        seen_isotopes: set[str] = set()
+        seen_material_names: set[str] = set()
+        material_tags: list[XMLTag] = []
 
-        # material_isotope_compositions = {}
+        for material in self._iter_materials():
+            for isotope in material._combine_isotopes():
+                if isotope in seen_isotopes:
+                    continue
+                seen_isotopes.add(isotope)
+                element_of_isotope = ELEMENT_FROM_ISOTOPE[isotope]
+                mass_number = int(isotope[len(element_of_isotope) :])
+                rel_atomic_mass = str(RELATIVE_ATOMIC_MASS[isotope])
 
-        # for material in self._materials:
-        #     isotopes = {}
-        #     for composition, fraction in material.composition.items():
-        #         # if composition in
-        #         pass
+                isotope_tag = XMLTag(
+                    "isotope",
+                    attributes={
+                        "Z": str(ATOMIC_NUMBER[element_of_isotope]),
+                        "N": str(mass_number),
+                        "name": isotope,
+                    },
+                )
+                isotope_tag.add_child(
+                    XMLTag("atom", attributes={"type": "A", "value": rel_atomic_mass})
+                )
+                materials_tag.add_child(isotope_tag)
 
-        # write isotopes
-        for isotope in self.isotopes:
-            # get properties of isotope
-            element_of_isotope = ELEMENT_FROM_ISOTOPE[isotope]
-            rel_atomic_mass = str(RELATIVE_ATOMIC_MASS[isotope])
+            mat_name = material._gdml_material_name()
+            if mat_name not in seen_material_names:
+                seen_material_names.add(mat_name)
+                material_tags.append(material.gdml_xml_tag)
 
-            # create isotope tag
-            isotope_att = {
-                "Z": str(ATOMIC_NUMBER[element_of_isotope]),
-                "N": str(RELATIVE_ATOMIC_MASS[isotope]),
-                "name": isotope,
-            }
-            isotope_tag = XMLTag("isotope", attributes=isotope_att)
-
-            # set relative atomic mass in atom tag
-            atom_att = {"type": "A", "value": rel_atomic_mass}
-            atom_tag = XMLTag("atom", attributes=atom_att)
-            isotope_tag.add_child(atom_tag)
-
-            # add isotope tag to materials tag
-            materials_tag.add_child(isotope_tag)
-
-        # gather isotopes into elements to be used in materials
-        for element in self.elements:
-            # create element tags
-            attributes = {
-                "Z": str(ATOMIC_NUMBER[element]),
-                "formula": element,
-                "name": element,
-            }
-            element_tag = XMLTag("element", attributes=attributes)
-
-            # add element tag to materials tag
-            materials_tag.add_child(element_tag)
+        for material_tag in material_tags:
+            materials_tag.add_child(material_tag)
 
         return materials_tag
