@@ -13,7 +13,11 @@ from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
 from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
 
 from mcio.decomposeparams import DecompositionParameters
-from mcio.ocpbooleans import _recursively_split_ocp_solid, _solid_behind_planar_face
+from mcio.ocpbooleans import (
+    _recursively_split_ocp_solid,
+    _solid_behind_planar_face,
+    _strip_internal_faces,
+)
 from mcio.ocpfilereadwrite import (
     _get_ocp_surface_from_ocp_face,
     extract_ocp_shape_type_from_shape,
@@ -131,3 +135,38 @@ class MCIOUnitTestRecursiveSplit(unittest.TestCase):
         with_skip = self._split_volumes(solid, True)
         self.assertEqual(with_skip, self._split_volumes(solid, False))
         self.assertEqual(len(with_skip), 1)
+
+
+class MCIOUnitTestStripInternalFaces(unittest.TestCase):
+    """Internal/external baffle faces must be stripped from split solids."""
+
+    def test_strip_internal_face_preserves_solid(self):
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.gp import gp_Pln
+        from OCP.TopAbs import TopAbs_EXTERNAL, TopAbs_INTERNAL
+        from OCP.TopoDS import TopoDS_Shell
+
+        box = _solid(_box(0, 0, 0, 10, 10, 10))
+        internal_face = BRepBuilderAPI_MakeFace(
+            gp_Pln(gp_Pnt(5, 5, 5), gp_Dir(0, 0, 1)), -1.0, 1.0, -1.0, 1.0
+        ).Face()
+        internal_face.Orientation(TopAbs_INTERNAL)
+
+        builder = BRep_Builder()
+        internal_shell = TopoDS_Shell()
+        builder.MakeShell(internal_shell)
+        builder.Add(internal_shell, internal_face)
+        builder.Add(box, internal_shell)
+
+        self.assertEqual(len(_faces(box)), 7)
+        cleaned = _strip_internal_faces(box)
+        cleaned_faces = _faces(cleaned)
+        self.assertEqual(len(cleaned_faces), 6)
+        self.assertTrue(
+            all(
+                f.Orientation() not in (TopAbs_INTERNAL, TopAbs_EXTERNAL)
+                for f in cleaned_faces
+            )
+        )
+        self.assertAlmostEqual(_volume_of_ocp_solids([cleaned]), 1000.0, places=4)

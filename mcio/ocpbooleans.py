@@ -46,6 +46,7 @@ try:
         BRepPrimAPI_MakeHalfSpace,
         BRepPrimAPI_MakeTorus,
     )
+    from OCP.BRepTools import BRepTools_ReShape
     from OCP.Geom import (
         Geom_ConicalSurface,
         Geom_CylindricalSurface,
@@ -61,8 +62,10 @@ try:
         TopAbs_COMPOUND,
         TopAbs_COMPSOLID,
         TopAbs_EDGE,
+        TopAbs_EXTERNAL,
         TopAbs_FACE,
         TopAbs_FORWARD,
+        TopAbs_INTERNAL,
         TopAbs_REVERSED,
         TopAbs_SHAPE,
         TopAbs_SHELL,
@@ -882,9 +885,12 @@ def _split_ocp_solid(
     bop_splitter.SetFuzzyValue(decom_params.bool_splitter_fuzzy_value)
     bop_splitter.SetNonDestructive(True)
     bop_splitter.Perform()
-    split_solids = extract_ocp_shape_type_from_shape(
-        bop_splitter.Shape(), TopAbs_SOLID, cast_from_shape=True
-    )
+    split_solids = [
+        _strip_internal_faces(s)
+        for s in extract_ocp_shape_type_from_shape(
+            bop_splitter.Shape(), TopAbs_SOLID, cast_from_shape=True
+        )
+    ]
 
     # check erros
     if bop_splitter.HasErrors():
@@ -965,6 +971,47 @@ def _split_ocp_solid(
 
     # return result
     return split_solids
+
+
+def _strip_internal_faces(solid: TopoDS_Solid) -> TopoDS_Solid:
+    """Remove internal/external faces (e.g. zero-thickness baffle artifacts) from a solid.
+
+    ``BOPAlgo_Splitter`` can leave stray open shells containing faces with
+    ``TopAbs_INTERNAL`` or ``TopAbs_EXTERNAL`` orientation embedded inside a
+    split solid. These faces do not bound the solid's volume and cause
+    :func:`generate_ocp_half_space_from_face` to fail.
+
+    Parameters
+    ----------
+    solid : TopoDS_Solid
+        Solid to clean.
+
+    Returns
+    -------
+    TopoDS_Solid
+        Cleaned solid with internal/external faces removed, or the original
+        solid unchanged if none are present.
+    """
+    faces = extract_ocp_shape_type_from_shape(solid, TopAbs_FACE, cast_from_shape=True)
+    internal_faces = [
+        f for f in faces if f.Orientation() in (TopAbs_INTERNAL, TopAbs_EXTERNAL)
+    ]
+    if not internal_faces:
+        return solid
+
+    reshape = BRepTools_ReShape()
+    for face in internal_faces:
+        reshape.Remove(face)
+    cleaned = reshape.Apply(solid)
+    cleaned_solids = extract_ocp_shape_type_from_shape(
+        cleaned, TopAbs_SOLID, cast_from_shape=True
+    )
+    if len(cleaned_solids) == 1:
+        logger.debug(
+            f"_strip_internal_faces removed {len(internal_faces)} internal/external face(s)"
+        )
+        return cleaned_solids[0]
+    return solid
 
 
 def _recursively_split_ocp_solid(
