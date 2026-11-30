@@ -221,3 +221,22 @@ class MCIOUnitTestSTEPReaderColours(unittest.TestCase):
                 (s.colour.red, s.colour.green, s.colour.blue),
                 (v, (v * 7) % 256, 255 - v),
             )
+
+    def test_plain_compound_without_xcaf_subshapes(self):
+        from OCP.BRep import BRep_Builder
+        from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+        from OCP.TopoDS import TopoDS_Compound
+
+        builder = BRep_Builder()
+        compound = TopoDS_Compound()
+        builder.MakeCompound(compound)
+        builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10, 10, 10).Shape())
+        builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), 5, 5, 5).Shape())
+
+        path = os.path.join(self.temp_dir.name, "plain_compound.stp")
+        writer = STEPControl_Writer()
+        writer.Transfer(compound, STEPControl_AsIs)
+        writer.Write(path)
+
+        reader = STEPFileReader(path, DecompositionParameters())
+        self.assertEqual(len(reader.solids), 2)

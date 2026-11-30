@@ -818,6 +818,30 @@ class STEPFileReader:
                 # get sub shape labels
                 self.shape_tool.GetSubShapes_s(node.RefLabel, sub_shape_labels)
 
+                if sub_shape_labels.Length() == 0:
+                    # Plain TopAbs_COMPOUND without XCAF sub-shape labels:
+                    # extract constituent solids directly from the topology.
+                    colour = self._get_colour(
+                        node.RefLabel, node.Label, self.colour_tool
+                    )
+                    if colour.red == -1:
+                        colour = _colour_rgb_from_style(node.Style) or colour
+
+                    for sub_solid in extract_ocp_shape_type_from_shape(
+                        node_shape, TopAbs_SOLID, cast_from_shape=True
+                    ):
+                        logger.debug(
+                            "/".join(structure)
+                            + f" [{colour.red:< 4}{colour.green:< 4}{colour.blue:< 4}] [{node_type} / solid]"
+                        )
+                        solids.append(
+                            STEPSolid(
+                                solid=downcast_ocp_shape(sub_solid),
+                                colour_rgb=colour,
+                                structure=[s for s in structure],
+                            )
+                        )
+
                 for sub_shape_label in sub_shape_labels:
                     # set up string to store sub shape locations and names
                     sub_shape_name_with_depth = TCollection_ExtendedString(

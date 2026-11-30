@@ -993,7 +993,11 @@ class Decomposer:
 
         # calculate for formatting output logging strings
         n_decomposition_solids = len(self._decomposition_solids)
-        padding_index = math.ceil(math.log10(n_decomposition_solids))
+        if n_decomposition_solids == 0:
+            msg = "[ERROR] - no solids found to decompose"
+            logger.fatal(msg)
+            raise ValueError(msg)
+        padding_index = max(1, math.ceil(math.log10(n_decomposition_solids)))
 
         # set logging level if debugging required
         if debug:
