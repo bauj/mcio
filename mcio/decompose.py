@@ -93,7 +93,7 @@ from .table import Table
 from .tally import Tally, VolumeFluenceTally
 from .universe import Universe
 from .utils import check_folder_exists_for_file_path, in_notebook
-from .volume import And, HalfVolume, Or, Volume
+from .volume import Volume
 
 if TYPE_CHECKING:
     from OCP.TDF import TDF_Label
@@ -767,10 +767,12 @@ class Decomposer:
         self,
         output_filename: str | os.PathLike,
         *,
+        bbox: BoundingBox | None = None,
         lunit: str = "cm",
         aunit: str = "deg",
         scale: float = 1.0,
         world_margin: float = 0.05,
+        include_void_cells: bool = False,
     ) -> None:
         """Write the decomposed model as a GDML file.
 
@@ -778,10 +780,18 @@ class Decomposer:
         ``self._decomposition_solids`` so half-space clipping uses actual solid
         extents rather than the default ``[-1000, 1000]^3`` box.
 
+        When ``self._model`` and ``self._void_octree`` have not yet been built
+        and ``include_void_cells`` is False, builds a temporary model without
+        triggering lazy void-octree generation so ``self.model`` remains
+        unaffected for subsequent MCNP/OpenMC exports.
+
         Parameters
         ----------
         output_filename : str | os.PathLike
             Output file path.
+        bbox : BoundingBox | None, optional
+            Fallback bounding box used to clip infinite surfaces when no
+            per-solid bounding box applies, by default None.
         lunit : str, optional
             GDML length unit attribute, by default ``"cm"``.
         aunit : str, optional
@@ -793,20 +803,31 @@ class Decomposer:
         world_margin : float, optional
             Fractional margin added around placed solids for the world box, by
             default 0.05.
+        include_void_cells : bool, optional
+            Whether to keep non-graveyard void cells, by default False.
         """
-        model = self.model
+        if (
+            self._model is not None
+            or self._void_octree is not None
+            or include_void_cells
+        ):
+            model = self.model
+        else:
+            model, _ = self._generate_mcio_model(
+                surface_number_min=self.surface_number_min,
+                cell_number_min=self.cell_number_min,
+                include_void=False,
+            )
+
         volume_bboxes: dict[int, BoundingBox] = {}
         for ds in self._decomposition_solids:
-            orig_bbox = getattr(ds, "_solid_original_bounding_box", None)
-            cell = getattr(ds, "mcio_cell", None)
+            orig_bbox = ds.bounding_box
+            cell = ds.mcio_cell
             if cell is not None and cell.volume is not None and orig_bbox is not None:
                 volume_bboxes[id(cell.volume)] = orig_bbox
-            ds_vol = getattr(ds, "volume", None)
-            if isinstance(ds_vol, (Volume, HalfVolume, And, Or)) and orig_bbox is not None:
-                volume_bboxes[id(ds_vol)] = orig_bbox
-            for ss in getattr(ds, "split_solids", None) or ():
-                ss_vol = getattr(ss, "volume", None)
-                ss_bbox = getattr(ss, "bounding_box", None)
+            for ss in ds.split_solids or ():
+                ss_vol = ss.volume
+                ss_bbox = ss.bounding_box
                 if ss_vol is not None and ss_bbox is not None:
                     volume_bboxes[id(ss_vol)] = ss_bbox
                     if isinstance(ss_vol, Volume):
@@ -815,11 +836,13 @@ class Decomposer:
         write_gdml(
             model,
             output_filename,
+            bbox=bbox,
             volume_bboxes=volume_bboxes,
             lunit=lunit,
             aunit=aunit,
             scale=scale,
             world_margin=world_margin,
+            include_void_cells=include_void_cells,
         )
 
     def tallies_from_json(self, input_path: str | pathlib.Path | os.PathLike) -> None:
@@ -1233,12 +1256,16 @@ class Decomposer:
 
     @function_timer
     def _generate_mcio_model(
-        self, surface_number_min: int | None = None, cell_number_min: int | None = None
+        self,
+        surface_number_min: int | None = None,
+        cell_number_min: int | None = None,
+        include_void: bool = True,
     ) -> Model:
         """Generate the MCIO model from the decomposed and void cells.
 
         A spherical stochastic volume source and a volume fluence tally over
-        the decomposed cells are added for stochastic volume calculation.
+        the decomposed cells are added for stochastic volume calculation when
+        ``include_void`` is True.
 
         Parameters
         ----------
@@ -1246,6 +1273,9 @@ class Decomposer:
             Minimum surface number, by default None
         cell_number_min : int, optional
             Minimum cell number, by default None
+        include_void : bool, optional
+            Whether to include void cells and the stochastic volume source
+            (lazily generating ``void_octree`` if needed), by default True.
 
         Returns
         -------
@@ -1269,8 +1299,8 @@ class Decomposer:
         time_total = time.time() - time_start
         logger.debug(f"Decomposer() - map of duplicated - time take = {time_total:.2e}")
 
-        # generate void cells and stochastic volume source if void octree exists
-        if self._void_octree is not None:
+        # generate void cells and stochastic volume source (lazily building void_octree)
+        if include_void:
             logger.debug("VoidOctree() - getting .mcio_cells")
             time_start = time.time()
             cells_voids = self.void_octree.mcio_cells

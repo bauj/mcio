@@ -25,6 +25,18 @@ from .gdml_canonical import (
     half_volume_to_canonical,
     transform_to_rt,
 )
+from .gdml_canonical import (
+    axes_parallel as _axes_parallel,
+)
+from .gdml_canonical import (
+    ensure_so3 as _ensure_so3,
+)
+from .gdml_canonical import (
+    normalize as _normalize,
+)
+from .gdml_canonical import (
+    point_line_dist as _point_line_dist,
+)
 from .geometric import BoundingBox
 from .macrobody import (
     Box,
@@ -61,43 +73,17 @@ class RecognizedPrimitive:
     bbox: BoundingBox
 
 
-def _normalize(vec: np.ndarray) -> np.ndarray:
-    """Return a unit-length copy of ``vec``."""
-    return vec / float(np.linalg.norm(vec))
-
-
-def _ensure_so3(matrix: np.ndarray) -> np.ndarray:
-    """Return a right-handed orthonormal 3x3 matrix from nearly orthonormal columns."""
-    mat = np.array(matrix, dtype=float, copy=True)
-    if np.linalg.det(mat) < 0.0:
-        mat[:, 2] *= -1.0
-    u, _, vt = np.linalg.svd(mat)
-    out = u @ vt
-    if np.linalg.det(out) < 0.0:
-        u[:, -1] *= -1.0
-        out = u @ vt
-    return out
-
-
 def _orthonormal_basis_from_z(ez: np.ndarray) -> np.ndarray:
     """Build a right-handed ``SO(3)`` frame ``[ex, ey, ez]`` with column 2 equal to ``ez``."""
     ez_u = _normalize(ez)
-    ref = np.array([0.0, 1.0, 0.0]) if abs(float(ez_u[1])) < 0.9 else np.array([0.0, 0.0, 1.0])
+    ref = (
+        np.array([0.0, 1.0, 0.0])
+        if abs(float(ez_u[1])) < 0.9
+        else np.array([0.0, 0.0, 1.0])
+    )
     ex = _normalize(np.cross(ref, ez_u))
     ey = _normalize(np.cross(ez_u, ex))
     return _ensure_so3(np.column_stack([ex, ey, ez_u]))
-
-
-def _axes_parallel(a: np.ndarray, b: np.ndarray, tol: float) -> bool:
-    """Return True if unit vectors ``a`` and ``b`` are parallel up to sign."""
-    return float(np.linalg.norm(np.cross(a, b))) <= tol
-
-
-def _point_line_dist(point: np.ndarray, origin: np.ndarray, axis: np.ndarray) -> float:
-    """Return perpendicular distance from ``point`` to line ``(origin, axis)``."""
-    diff = point - origin
-    perp = diff - float(diff @ axis) * axis
-    return float(np.linalg.norm(perp))
 
 
 def _bbox_from_bounds(lo: np.ndarray, hi: np.ndarray) -> BoundingBox:
@@ -112,7 +98,9 @@ def _bbox_from_bounds(lo: np.ndarray, hi: np.ndarray) -> BoundingBox:
     )
 
 
-def _box_bbox(translation: np.ndarray, rotation: np.ndarray, lx: float, ly: float, lz: float) -> BoundingBox:
+def _box_bbox(
+    translation: np.ndarray, rotation: np.ndarray, lx: float, ly: float, lz: float
+) -> BoundingBox:
     """Exact world-space AABB for an oriented box centered at ``translation``."""
     half = np.abs(rotation) @ np.array([0.5 * lx, 0.5 * ly, 0.5 * lz], dtype=float)
     return _bbox_from_bounds(translation - half, translation + half)
@@ -199,7 +187,9 @@ def _rcc_macrobody_geometry(
     return center, R, height, radius
 
 
-def _expand_macrobody_to_canonical(hv: HalfVolume, tol: float) -> list[CanonSurface] | None:
+def _expand_macrobody_to_canonical(
+    hv: HalfVolume, tol: float
+) -> list[CanonSurface] | None:
     """Expand a negative-sense ``Macrobody`` half-volume into canonical surfaces."""
     if hv.direction != "-":
         return None
@@ -427,7 +417,9 @@ def _parse_axial_sector_planes(
     return s_min, s_max, R, deltaphi
 
 
-def _recognize_box(planes: list[CanonPlane], curved: list[CanonSurface], tol: float) -> RecognizedPrimitive | None:
+def _recognize_box(
+    planes: list[CanonPlane], curved: list[CanonSurface], tol: float
+) -> RecognizedPrimitive | None:
     """R1: 6 planes forming 3 mutually orthogonal anti-parallel pairs."""
     if curved or len(planes) != 6:
         return None
@@ -439,7 +431,10 @@ def _recognize_box(planes: list[CanonPlane], curved: list[CanonSurface], tol: fl
             continue
         match_idx = None
         for j in range(i + 1, 6):
-            if not used[j] and float(np.linalg.norm(planes[i].normal + planes[j].normal)) <= tol:
+            if (
+                not used[j]
+                and float(np.linalg.norm(planes[i].normal + planes[j].normal)) <= tol
+            ):
                 match_idx = j
                 break
         if match_idx is None:
@@ -470,7 +465,9 @@ def _recognize_box(planes: list[CanonPlane], curved: list[CanonSurface], tol: fl
     if any(length <= tol for length in lengths):
         return None
 
-    mid_offsets = np.array([0.5 * (p_pos.d - p_neg.d) for p_pos, p_neg in pairs], dtype=float)
+    mid_offsets = np.array(
+        [0.5 * (p_pos.d - p_neg.d) for p_pos, p_neg in pairs], dtype=float
+    )
     center = np.linalg.solve(np.vstack(axes), mid_offsets)
 
     M = np.column_stack(axes)
@@ -487,7 +484,9 @@ def _recognize_box(planes: list[CanonPlane], curved: list[CanonSurface], tol: fl
     )
 
 
-def _split_outer_inner(curved: list[CanonSurface]) -> tuple[CanonSurface, CanonSurface | None] | None:
+def _split_outer_inner(
+    curved: list[CanonSurface],
+) -> tuple[CanonSurface, CanonSurface | None] | None:
     """Return ``(outer, inner)`` from 1 or 2 curved surfaces with 1 ``inside=True``."""
     outer = [s for s in curved if s.inside]  # type: ignore[union-attr]
     inner = [s for s in curved if not s.inside]  # type: ignore[union-attr]
@@ -496,7 +495,9 @@ def _split_outer_inner(curved: list[CanonSurface]) -> tuple[CanonSurface, CanonS
     return outer[0], (inner[0] if inner else None)
 
 
-def _recognize_sphere(planes: list[CanonPlane], curved: list[CanonSurface], tol: float) -> RecognizedPrimitive | None:
+def _recognize_sphere(
+    planes: list[CanonPlane], curved: list[CanonSurface], tol: float
+) -> RecognizedPrimitive | None:
     """R2: 0 planes and 1 or 2 concentric spheres."""
     if planes or len(curved) not in (1, 2):
         return None
@@ -537,7 +538,9 @@ def _recognize_sphere(planes: list[CanonPlane], curved: list[CanonSurface], tol:
     )
 
 
-def _recognize_tube(planes: list[CanonPlane], curved: list[CanonSurface], tol: float) -> RecognizedPrimitive | None:
+def _recognize_tube(
+    planes: list[CanonPlane], curved: list[CanonSurface], tol: float
+) -> RecognizedPrimitive | None:
     """R3: 1 or 2 coaxial cylinders + 2 end planes + 0 or 2 radial planes."""
     if len(curved) not in (1, 2) or len(planes) not in (2, 4):
         return None
@@ -616,7 +619,9 @@ def _cone_or_cyl_radii(
     return float(r1), float(r2)
 
 
-def _recognize_cone(planes: list[CanonPlane], curved: list[CanonSurface], tol: float) -> RecognizedPrimitive | None:
+def _recognize_cone(
+    planes: list[CanonPlane], curved: list[CanonSurface], tol: float
+) -> RecognizedPrimitive | None:
     """R4: 1 or 2 coaxial cones (or cone + cylinder) + 2 end planes + 0 or 2 radial planes."""
     if len(curved) not in (1, 2) or len(planes) not in (2, 4):
         return None
@@ -688,7 +693,9 @@ def _recognize_cone(planes: list[CanonPlane], curved: list[CanonSurface], tol: f
     )
 
 
-def _recognize_torus(planes: list[CanonPlane], curved: list[CanonSurface], tol: float) -> RecognizedPrimitive | None:
+def _recognize_torus(
+    planes: list[CanonPlane], curved: list[CanonSurface], tol: float
+) -> RecognizedPrimitive | None:
     """R5: 1 or 2 coaxial tori sharing center/axis/r_major + 0 or 2 radial planes."""
     if len(curved) not in (1, 2) or len(planes) not in (0, 2):
         return None
@@ -857,8 +864,14 @@ def _try_arb8_base_pair(
 
     world_pts = np.vstack(
         [
-            *(R @ np.array([v[0], v[1], -dz], dtype=float) + translation for v in shifted_bot),
-            *(R @ np.array([v[0], v[1], dz], dtype=float) + translation for v in shifted_top),
+            *(
+                R @ np.array([v[0], v[1], -dz], dtype=float) + translation
+                for v in shifted_bot
+            ),
+            *(
+                R @ np.array([v[0], v[1], dz], dtype=float) + translation
+                for v in shifted_top
+            ),
         ]
     )
     bbox = _bbox_from_bounds(world_pts.min(axis=0), world_pts.max(axis=0))
@@ -872,7 +885,9 @@ def _try_arb8_base_pair(
     )
 
 
-def _recognize_arb8(planes: list[CanonPlane], curved: list[CanonSurface], tol: float) -> RecognizedPrimitive | None:
+def _recognize_arb8(
+    planes: list[CanonPlane], curved: list[CanonSurface], tol: float
+) -> RecognizedPrimitive | None:
     """R6: 5 or 6 planes with an anti-parallel base pair forming a valid hexahedron or wedge."""
     if curved or len(planes) not in (5, 6):
         return None
@@ -883,7 +898,11 @@ def _recognize_arb8(planes: list[CanonPlane], curved: list[CanonSurface], tol: f
         for j in range(i + 1, n_planes):
             if float(np.linalg.norm(planes[i].normal + planes[j].normal)) <= tol:
                 normal = planes[i].normal
-                score = (abs(float(normal[2])), abs(float(normal[1])), abs(float(normal[0])))
+                score = (
+                    abs(float(normal[2])),
+                    abs(float(normal[1])),
+                    abs(float(normal[0])),
+                )
                 candidates.append((score[0] * 4.0 + score[1] * 2.0 + score[2], i, j))
 
     candidates.sort(reverse=True)

@@ -612,8 +612,9 @@ class Model:
             Fractional margin added around placed solids for the world box,
             by default 0.05.
         include_void_cells : bool, optional
-            Whether to keep non-graveyard void cells with ``material is None``,
-            by default False.
+            Whether to keep non-graveyard explicit void cells (``material is None``
+            with a name starting with ``"void"``); graveyard cells are detected
+            only via ``cell.graveyard`` and are always omitted, by default False.
         """
         write_gdml(
             self,

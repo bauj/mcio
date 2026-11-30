@@ -6,8 +6,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mcio.material import Material, Materials
-
 from mcio.gdml_canonical import (
     CanonCone,
     CanonCylinder,
@@ -27,6 +25,7 @@ from mcio.gdml_primitives import (
 )
 from mcio.geometric import BoundingBox
 from mcio.macrobody import Box, RectangularParallelepiped, RightCircularCylinder
+from mcio.material import Material, Materials
 from mcio.surface import (
     ConeOnXAxis,
     ConeOnYAxis,
@@ -58,9 +57,11 @@ from mcio.transform import Transform
 from mcio.volume import And, Or, Volume
 
 
-@pytest.mark.parametrize("filename", ["gdml_canonical.py", "gdml_primitives.py", "gdml.py"])
+@pytest.mark.parametrize(
+    "filename", ["gdml_canonical.py", "gdml_primitives.py", "gdml.py"]
+)
 def test_no_ocp_or_cadquery_imports(filename):
-    src = Path(__file__).resolve().parent.parent / "mcio" / filename
+    src = Path(__file__).resolve().parents[2] / "mcio" / filename
     tree = ast.parse(src.read_text())
     imported = set()
     for node in ast.walk(tree):
@@ -107,7 +108,9 @@ def test_transform_to_rt_cosine_rounded_and_m_minus_one_rotated():
     R, t = transform_to_rt(tr)
     assert np.allclose(R @ R.T, np.eye(3), atol=1e-12)
     assert np.allclose(np.linalg.det(R), 1.0, atol=1e-12)
-    assert np.allclose(R @ np.array([1.0, 0.0, 0.0]), [math.cos(0.3), math.sin(0.3), 0.0], atol=1e-4)
+    assert np.allclose(
+        R @ np.array([1.0, 0.0, 0.0]), [math.cos(0.3), math.sin(0.3), 0.0], atol=1e-4
+    )
     assert np.allclose(t, [0.0, 0.0, 0.0])
 
     tr_rot_neg = Transform(
@@ -169,7 +172,9 @@ def test_canonical_planes_and_sign_convention():
 
 def test_canonical_curved_surfaces_and_transform():
     tr = Transform(lateral=(10.0, 0.0, 0.0))
-    s = half_volume_to_canonical(-Sphere(x0=1.0, y0=2.0, z0=3.0, radius=4.0, transform=tr))
+    s = half_volume_to_canonical(
+        -Sphere(x0=1.0, y0=2.0, z0=3.0, radius=4.0, transform=tr)
+    )
     assert isinstance(s, CanonSphere)
     assert np.allclose(s.center, [11.0, 2.0, 3.0])
     assert math.isclose(s.radius, 4.0) and s.inside is True
@@ -179,13 +184,25 @@ def test_canonical_curved_surfaces_and_transform():
     assert np.allclose(c.origin, [1.0, 2.0, 0.0])
     assert np.allclose(c.axis, [0.0, 0.0, 1.0]) and math.isclose(c.radius, 3.0)
 
-    k = half_volume_to_canonical(-ConeParallelToZAxis(x0=0.0, y0=0.0, z0=1.0, t_sq=1.0, sheet=1))
-    assert isinstance(k, CanonCone) and k.sheet == 1 and math.isclose(k.half_angle_rad, math.pi / 4)
+    k = half_volume_to_canonical(
+        -ConeParallelToZAxis(x0=0.0, y0=0.0, z0=1.0, t_sq=1.0, sheet=1)
+    )
+    assert (
+        isinstance(k, CanonCone)
+        and k.sheet == 1
+        and math.isclose(k.half_angle_rad, math.pi / 4)
+    )
     assert np.allclose(k.apex, [0.0, 0.0, 1.0]) and np.allclose(k.axis, [0.0, 0.0, 1.0])
     assert k.inside is True
 
-    tor = half_volume_to_canonical(-ToriParralleltoZAxis(x0=0, y0=0, z0=0, a=10.0, b=2.0, c=2.0))
-    assert isinstance(tor, CanonTorus) and math.isclose(tor.r_major, 10.0) and math.isclose(tor.r_minor, 2.0)
+    tor = half_volume_to_canonical(
+        -ToriParralleltoZAxis(x0=0, y0=0, z0=0, a=10.0, b=2.0, c=2.0)
+    )
+    assert (
+        isinstance(tor, CanonTorus)
+        and math.isclose(tor.r_major, 10.0)
+        and math.isclose(tor.r_minor, 2.0)
+    )
     assert np.allclose(tor.axis, [0.0, 0.0, 1.0]) and tor.inside is True
 
 
@@ -197,10 +214,18 @@ def test_all_remaining_surface_classes():
 
     # Spheres
     s0 = half_volume_to_canonical(+SphereAtOrigin(radius=5.0))
-    assert isinstance(s0, CanonSphere) and np.allclose(s0.center, [0.0, 0.0, 0.0]) and s0.inside is False
+    assert (
+        isinstance(s0, CanonSphere)
+        and np.allclose(s0.center, [0.0, 0.0, 0.0])
+        and s0.inside is False
+    )
 
     sx = half_volume_to_canonical(-SphereOnXAxis(x0=2.0, radius=3.0, transform=tr))
-    assert isinstance(sx, CanonSphere) and np.allclose(sx.center, [1.0, 4.0, 3.0]) and math.isclose(sx.radius, 3.0)
+    assert (
+        isinstance(sx, CanonSphere)
+        and np.allclose(sx.center, [1.0, 4.0, 3.0])
+        and math.isclose(sx.radius, 3.0)
+    )
 
     sy = half_volume_to_canonical(-SphereOnYAxis(y0=4.0, radius=3.0))
     assert isinstance(sy, CanonSphere) and np.allclose(sy.center, [0.0, 4.0, 0.0])
@@ -242,20 +267,28 @@ def test_all_remaining_surface_classes():
     assert isinstance(kz, CanonCone) and np.allclose(kz.apex, [0.0, 0.0, 3.0])
     assert np.allclose(kz.axis, [0.0, 0.0, 1.0]) and kz.inside is False
 
-    kpx = half_volume_to_canonical(-ConeParallelToXAxis(x0=1.0, y0=2.0, z0=3.0, t_sq=1.0, sheet=1, transform=tr))
+    kpx = half_volume_to_canonical(
+        -ConeParallelToXAxis(x0=1.0, y0=2.0, z0=3.0, t_sq=1.0, sheet=1, transform=tr)
+    )
     assert isinstance(kpx, CanonCone) and np.allclose(kpx.apex, [-1.0, 3.0, 6.0])
     assert np.allclose(kpx.axis, [0.0, 1.0, 0.0])
 
-    kpy = half_volume_to_canonical(-ConeParallelToYAxis(x0=1.0, y0=2.0, z0=3.0, t_sq=1.0, sheet=-1))
+    kpy = half_volume_to_canonical(
+        -ConeParallelToYAxis(x0=1.0, y0=2.0, z0=3.0, t_sq=1.0, sheet=-1)
+    )
     assert isinstance(kpy, CanonCone) and np.allclose(kpy.apex, [1.0, 2.0, 3.0])
     assert np.allclose(kpy.axis, [0.0, 1.0, 0.0]) and kpy.sheet == -1
 
     # Tori
-    tx = half_volume_to_canonical(-ToriParralleltoXAxis(x0=1, y0=2, z0=3, a=5.0, b=1.0, c=1.0, transform=tr))
+    tx = half_volume_to_canonical(
+        -ToriParralleltoXAxis(x0=1, y0=2, z0=3, a=5.0, b=1.0, c=1.0, transform=tr)
+    )
     assert isinstance(tx, CanonTorus) and np.allclose(tx.center, [-1.0, 3.0, 6.0])
     assert np.allclose(tx.axis, [0.0, 1.0, 0.0])
 
-    ty = half_volume_to_canonical(+ToriParralleltoYAxis(x0=1, y0=2, z0=3, a=5.0, b=1.0, c=1.0))
+    ty = half_volume_to_canonical(
+        +ToriParralleltoYAxis(x0=1, y0=2, z0=3, a=5.0, b=1.0, c=1.0)
+    )
     assert isinstance(ty, CanonTorus) and np.allclose(ty.center, [1.0, 2.0, 3.0])
     assert np.allclose(ty.axis, [0.0, 1.0, 0.0]) and ty.inside is False
 
@@ -266,13 +299,15 @@ def test_all_remaining_surface_classes():
 
     # Macrobody rejected
     rpp = RectangularParallelepiped(0, 1, 0, 1, 0, 1)
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError):
         half_volume_to_canonical(-rpp)
 
 
 def test_canonical_general_quadratic_supported_and_rejected():
     # Ellipsoid x^2/4 + y^2/9 + z^2/16 - 1 <= 0
-    gq_ell = GeneralQuadratic(a=0.25, b=1 / 9, c=1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_ell = GeneralQuadratic(
+        a=0.25, b=1 / 9, c=1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     ce = half_volume_to_canonical(-gq_ell)
     assert isinstance(ce, CanonEllipsoid) and ce.inside is True
     assert np.allclose(sorted(ce.radii), [2.0, 3.0, 4.0], atol=1e-6)
@@ -280,12 +315,16 @@ def test_canonical_general_quadratic_supported_and_rejected():
     assert np.allclose(np.linalg.det(ce.axes), 1.0, atol=1e-9)
 
     # Negated ellipsoid -x^2/4 - y^2/9 - z^2/16 + 1 <= 0 means OUTSIDE
-    gq_ell_neg = GeneralQuadratic(a=-0.25, b=-1 / 9, c=-1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=1.0)
+    gq_ell_neg = GeneralQuadratic(
+        a=-0.25, b=-1 / 9, c=-1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=1.0
+    )
     ce_neg = half_volume_to_canonical(-gq_ell_neg)
     assert isinstance(ce_neg, CanonEllipsoid) and ce_neg.inside is False
 
     # Elliptic cylinder x^2/4 + y^2/9 - 1 <= 0
-    gq_cyl = GeneralQuadratic(a=0.25, b=1 / 9, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_cyl = GeneralQuadratic(
+        a=0.25, b=1 / 9, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     cc = half_volume_to_canonical(-gq_cyl)
     assert isinstance(cc, CanonEllipticCylinder) and cc.inside is True
     assert np.allclose(sorted([cc.rx, cc.ry]), [2.0, 3.0], atol=1e-6)
@@ -293,72 +332,110 @@ def test_canonical_general_quadratic_supported_and_rejected():
     assert np.allclose(np.linalg.det(cc.axes), 1.0, atol=1e-9)
 
     # Circular cylinder via GQ -> CanonCylinder
-    gq_circ_cyl = GeneralQuadratic(a=1.0, b=1.0, c=0.0, d=0, e=0, f=0, g=-4.0, h=0, j=0, k=0.0)
+    gq_circ_cyl = GeneralQuadratic(
+        a=1.0, b=1.0, c=0.0, d=0, e=0, f=0, g=-4.0, h=0, j=0, k=0.0
+    )
     cc_circ = half_volume_to_canonical(-gq_circ_cyl)
-    assert isinstance(cc_circ, CanonCylinder) and math.isclose(cc_circ.radius, 2.0, rel_tol=1e-6)
+    assert isinstance(cc_circ, CanonCylinder) and math.isclose(
+        cc_circ.radius, 2.0, rel_tol=1e-6
+    )
     assert np.allclose(cc_circ.origin[:2], [2.0, 0.0], atol=1e-6)
 
     # Sphere via GQ -> CanonSphere
-    gq_sph = GeneralQuadratic(a=1.0, b=1.0, c=1.0, d=0, e=0, f=0, g=-2.0, h=-4.0, j=-6.0, k=5.0)
+    gq_sph = GeneralQuadratic(
+        a=1.0, b=1.0, c=1.0, d=0, e=0, f=0, g=-2.0, h=-4.0, j=-6.0, k=5.0
+    )
     cs = half_volume_to_canonical(-gq_sph)
     assert isinstance(cs, CanonSphere) and math.isclose(cs.radius, 3.0, rel_tol=1e-6)
     assert np.allclose(cs.center, [1.0, 2.0, 3.0], atol=1e-6)
 
     # Circular cone via GQ -> CanonCone
-    gq_cone = GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=0.0)
+    gq_cone = GeneralQuadratic(
+        a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=0.0
+    )
     ck = half_volume_to_canonical(-gq_cone)
     assert isinstance(ck, CanonCone) and ck.sheet is None
     assert math.isclose(ck.half_angle_rad, math.pi / 4, rel_tol=1e-6)
     assert ck.inside is True
 
     # Hyperboloid x^2 + y^2 - z^2 - 1 = 0 -> rejected
-    gq_hyp = GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_hyp = GeneralQuadratic(
+        a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     with pytest.raises(ValueError, match="hyperboloid|unsupported|not supported"):
         half_volume_to_canonical(-gq_hyp)
 
     # Paraboloid x^2 + y^2 - z = 0 -> rejected
-    gq_par = GeneralQuadratic(a=1.0, b=1.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=-1.0, k=0.0)
+    gq_par = GeneralQuadratic(
+        a=1.0, b=1.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=-1.0, k=0.0
+    )
     with pytest.raises(ValueError, match="paraboloid|not supported"):
         half_volume_to_canonical(-gq_par)
 
     # Elliptic cone x^2/4 + y^2/9 - z^2 = 0 -> rejected
-    gq_econe = GeneralQuadratic(a=0.25, b=1 / 9, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=0.0)
+    gq_econe = GeneralQuadratic(
+        a=0.25, b=1 / 9, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=0.0
+    )
     with pytest.raises(ValueError, match="elliptic cone|not supported"):
         half_volume_to_canonical(-gq_econe)
 
     # Hyperbolic cylinder x^2 - y^2 - 1 = 0 -> rejected
-    gq_hcyl = GeneralQuadratic(a=1.0, b=-1.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_hcyl = GeneralQuadratic(
+        a=1.0, b=-1.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     with pytest.raises(ValueError, match="hyperbolic cylinder|not supported"):
         half_volume_to_canonical(-gq_hcyl)
 
     # Two zero eigenvalues x^2 - 1 = 0 -> rejected
-    gq_two_zero = GeneralQuadratic(a=1.0, b=0.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_two_zero = GeneralQuadratic(
+        a=1.0, b=0.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     with pytest.raises(ValueError, match="zero eigenvalue|not supported"):
         half_volume_to_canonical(-gq_two_zero)
 
     # Zero quadratic part -> rejected
-    gq_zero = GeneralQuadratic(a=0.0, b=0.0, c=0.0, d=0, e=0, f=0, g=1.0, h=0, j=0, k=-1.0)
+    gq_zero = GeneralQuadratic(
+        a=0.0, b=0.0, c=0.0, d=0, e=0, f=0, g=1.0, h=0, j=0, k=-1.0
+    )
     with pytest.raises(ValueError, match="not supported"):
         half_volume_to_canonical(-gq_zero)
 
     # Imaginary ellipsoid x^2 + y^2 + z^2 + 1 = 0 -> rejected
-    gq_imag_ell = GeneralQuadratic(a=1.0, b=1.0, c=1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=1.0)
+    gq_imag_ell = GeneralQuadratic(
+        a=1.0, b=1.0, c=1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=1.0
+    )
     with pytest.raises(ValueError, match="no real surface"):
         half_volume_to_canonical(-gq_imag_ell)
 
     # Imaginary cylinder x^2 + y^2 + 1 = 0 -> rejected
-    gq_imag_cyl = GeneralQuadratic(a=1.0, b=1.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=1.0)
+    gq_imag_cyl = GeneralQuadratic(
+        a=1.0, b=1.0, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=1.0
+    )
     with pytest.raises(ValueError, match="no real surface"):
         half_volume_to_canonical(-gq_imag_cyl)
 
     # Rotated & translated GQ ellipsoid with Transform applied
     # 5x^2 + 5y^2 + 4z^2 - 6xy - 16 = 0 => eigenvalues (8, 2, 4)/16 => radii (sqrt(2), sqrt(8), 2)
     tr_gq = Transform(lateral=(1.0, 2.0, 3.0))
-    gq_rot = GeneralQuadratic(a=5.0, b=5.0, c=4.0, d=-6.0, e=0.0, f=0.0, g=0.0, h=0.0, j=0.0, k=-16.0, transform=tr_gq)
+    gq_rot = GeneralQuadratic(
+        a=5.0,
+        b=5.0,
+        c=4.0,
+        d=-6.0,
+        e=0.0,
+        f=0.0,
+        g=0.0,
+        h=0.0,
+        j=0.0,
+        k=-16.0,
+        transform=tr_gq,
+    )
     ce_rot = half_volume_to_canonical(-gq_rot)
     assert isinstance(ce_rot, CanonEllipsoid) and ce_rot.inside is True
     assert np.allclose(ce_rot.center, [1.0, 2.0, 3.0], atol=1e-6)
-    assert np.allclose(sorted(ce_rot.radii), [math.sqrt(2.0), 2.0, math.sqrt(8.0)], atol=1e-6)
+    assert np.allclose(
+        sorted(ce_rot.radii), [math.sqrt(2.0), 2.0, math.sqrt(8.0)], atol=1e-6
+    )
     assert np.allclose(ce_rot.axes @ ce_rot.axes.T, np.eye(3), atol=1e-9)
     assert np.allclose(np.linalg.det(ce_rot.axes), 1.0, atol=1e-9)
 
@@ -388,33 +465,102 @@ def test_deduplicate_canonical_planes_and_curved():
     assert len(deduplicate_canonical([s1, s2, s3])) == 2
 
     # Cylinders with different origins along the same axis and opposite axis directions
-    c1 = CanonCylinder(origin=np.array([1.0, 2.0, 0.0]), axis=np.array([0.0, 0.0, 1.0]), radius=3.0, inside=True)
-    c2 = CanonCylinder(origin=np.array([1.0, 2.0, 99.0]), axis=np.array([0.0, 0.0, -1.0]), radius=3.0, inside=True)
-    c3 = CanonCylinder(origin=np.array([1.0, 2.0, 0.0]), axis=np.array([0.0, 0.0, 1.0]), radius=3.0, inside=False)
+    c1 = CanonCylinder(
+        origin=np.array([1.0, 2.0, 0.0]),
+        axis=np.array([0.0, 0.0, 1.0]),
+        radius=3.0,
+        inside=True,
+    )
+    c2 = CanonCylinder(
+        origin=np.array([1.0, 2.0, 99.0]),
+        axis=np.array([0.0, 0.0, -1.0]),
+        radius=3.0,
+        inside=True,
+    )
+    c3 = CanonCylinder(
+        origin=np.array([1.0, 2.0, 0.0]),
+        axis=np.array([0.0, 0.0, 1.0]),
+        radius=3.0,
+        inside=False,
+    )
     assert len(deduplicate_canonical([c1, c2, c3])) == 2
 
     # Cones: one-sided flipped (axis, sheet) is identical; two-sided negated axis is identical
-    k1 = CanonCone(apex=np.zeros(3), axis=np.array([0.0, 0.0, 1.0]), half_angle_rad=0.5, sheet=1, inside=True)
-    k2 = CanonCone(apex=np.zeros(3), axis=np.array([0.0, 0.0, -1.0]), half_angle_rad=0.5, sheet=-1, inside=True)
-    k3 = CanonCone(apex=np.zeros(3), axis=np.array([0.0, 0.0, 1.0]), half_angle_rad=0.5, sheet=-1, inside=True)
-    k4 = CanonCone(apex=np.zeros(3), axis=np.array([0.0, 0.0, 1.0]), half_angle_rad=0.5, sheet=None, inside=True)
-    k5 = CanonCone(apex=np.zeros(3), axis=np.array([0.0, 0.0, -1.0]), half_angle_rad=0.5, sheet=None, inside=True)
+    k1 = CanonCone(
+        apex=np.zeros(3),
+        axis=np.array([0.0, 0.0, 1.0]),
+        half_angle_rad=0.5,
+        sheet=1,
+        inside=True,
+    )
+    k2 = CanonCone(
+        apex=np.zeros(3),
+        axis=np.array([0.0, 0.0, -1.0]),
+        half_angle_rad=0.5,
+        sheet=-1,
+        inside=True,
+    )
+    k3 = CanonCone(
+        apex=np.zeros(3),
+        axis=np.array([0.0, 0.0, 1.0]),
+        half_angle_rad=0.5,
+        sheet=-1,
+        inside=True,
+    )
+    k4 = CanonCone(
+        apex=np.zeros(3),
+        axis=np.array([0.0, 0.0, 1.0]),
+        half_angle_rad=0.5,
+        sheet=None,
+        inside=True,
+    )
+    k5 = CanonCone(
+        apex=np.zeros(3),
+        axis=np.array([0.0, 0.0, -1.0]),
+        half_angle_rad=0.5,
+        sheet=None,
+        inside=True,
+    )
     assert len(deduplicate_canonical([k1, k2, k3, k4, k5])) == 3
 
     # Tori: negated axis is identical
-    t1 = CanonTorus(center=np.zeros(3), axis=np.array([0.0, 0.0, 1.0]), r_major=10.0, r_minor=2.0, inside=True)
-    t2 = CanonTorus(center=np.zeros(3), axis=np.array([0.0, 0.0, -1.0]), r_major=10.0, r_minor=2.0, inside=True)
-    t3 = CanonTorus(center=np.zeros(3), axis=np.array([0.0, 0.0, 1.0]), r_major=10.0, r_minor=2.5, inside=True)
+    t1 = CanonTorus(
+        center=np.zeros(3),
+        axis=np.array([0.0, 0.0, 1.0]),
+        r_major=10.0,
+        r_minor=2.0,
+        inside=True,
+    )
+    t2 = CanonTorus(
+        center=np.zeros(3),
+        axis=np.array([0.0, 0.0, -1.0]),
+        r_major=10.0,
+        r_minor=2.0,
+        inside=True,
+    )
+    t3 = CanonTorus(
+        center=np.zeros(3),
+        axis=np.array([0.0, 0.0, 1.0]),
+        r_major=10.0,
+        r_minor=2.5,
+        inside=True,
+    )
     assert len(deduplicate_canonical([t1, t2, t3])) == 2
 
     # Ellipsoids with permuted/sign-flipped principal axes are identical
-    e1 = CanonEllipsoid(center=np.zeros(3), axes=np.eye(3), radii=np.array([2.0, 3.0, 4.0]), inside=True)
+    e1 = CanonEllipsoid(
+        center=np.zeros(3), axes=np.eye(3), radii=np.array([2.0, 3.0, 4.0]), inside=True
+    )
     axes_perm = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
-    e2 = CanonEllipsoid(center=np.zeros(3), axes=axes_perm, radii=np.array([3.0, 2.0, 4.0]), inside=True)
+    e2 = CanonEllipsoid(
+        center=np.zeros(3), axes=axes_perm, radii=np.array([3.0, 2.0, 4.0]), inside=True
+    )
     assert len(deduplicate_canonical([e1, e2])) == 1
 
     # Elliptic cylinders with shifted origin, negated axis, swapped rx/ry are identical
-    ec1 = CanonEllipticCylinder(origin=np.array([1.0, 2.0, 0.0]), axes=np.eye(3), rx=2.0, ry=3.0, inside=True)
+    ec1 = CanonEllipticCylinder(
+        origin=np.array([1.0, 2.0, 0.0]), axes=np.eye(3), rx=2.0, ry=3.0, inside=True
+    )
     ec2 = CanonEllipticCylinder(
         origin=np.array([1.0, 2.0, 5.0]),
         axes=np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),
@@ -422,7 +568,9 @@ def test_deduplicate_canonical_planes_and_curved():
         ry=2.0,
         inside=True,
     )
-    ec3 = CanonEllipticCylinder(origin=np.array([1.0, 2.0, 0.0]), axes=np.eye(3), rx=2.0, ry=4.0, inside=True)
+    ec3 = CanonEllipticCylinder(
+        origin=np.array([1.0, 2.0, 0.0]), axes=np.eye(3), rx=2.0, ry=4.0, inside=True
+    )
     assert len(deduplicate_canonical([ec1, ec2, ec3])) == 2
 
 
@@ -436,7 +584,9 @@ def test_recognize_box_axis_aligned_and_rotated():
     vol = +XPlane(-2) & -XPlane(6) & +YPlane(0) & -YPlane(4) & +ZPlane(-1) & -ZPlane(5)
     prim = recognize_and_primitive(vol)
     assert isinstance(prim, RecognizedPrimitive) and prim.tag == "box"
-    assert sorted([prim.attrs["x"], prim.attrs["y"], prim.attrs["z"]]) == pytest.approx([4.0, 6.0, 8.0])
+    assert sorted([prim.attrs["x"], prim.attrs["y"], prim.attrs["z"]]) == pytest.approx(
+        [4.0, 6.0, 8.0]
+    )
     assert np.allclose(prim.translation, [2.0, 2.0, 2.0])
     _assert_so3(prim.rotation)
     assert prim.bbox.minimums == pytest.approx((-2.0, 0.0, -1.0))
@@ -445,13 +595,18 @@ def test_recognize_box_axis_aligned_and_rotated():
     # 45-degree rotated box in XY (passing And directly as well as Volume)
     c = math.sqrt(0.5)
     rot_box = (
-        -Plane(c, c, 0, 2.0) & +Plane(c, c, 0, -2.0)
-        & -Plane(-c, c, 0, 1.0) & +Plane(-c, c, 0, -1.0)
-        & -ZPlane(3.0) & +ZPlane(-3.0)
+        -Plane(c, c, 0, 2.0)
+        & +Plane(c, c, 0, -2.0)
+        & -Plane(-c, c, 0, 1.0)
+        & +Plane(-c, c, 0, -1.0)
+        & -ZPlane(3.0)
+        & +ZPlane(-3.0)
     )
     rprim = recognize_and_primitive(rot_box.boolean)
     assert rprim is not None and rprim.tag == "box"
-    assert sorted([rprim.attrs["x"], rprim.attrs["y"], rprim.attrs["z"]]) == pytest.approx([2.0, 4.0, 6.0])
+    assert sorted(
+        [rprim.attrs["x"], rprim.attrs["y"], rprim.attrs["z"]]
+    ) == pytest.approx([2.0, 4.0, 6.0])
     assert np.allclose(rprim.translation, [0.0, 0.0, 0.0])
     _assert_so3(rprim.rotation)
     # Bounding box extent in XY for rotated 4x2 box at 45 deg is (2*cos45 + 1*sin45) = 3*sqrt(0.5)
@@ -460,18 +615,28 @@ def test_recognize_box_axis_aligned_and_rotated():
     assert rprim.bbox.maximums == pytest.approx((xy_ext, xy_ext, 3.0))
 
     # Non-orthogonal 6-plane or open 6-plane set is NOT recognized as box
-    open_box = +XPlane(0) & +XPlane(1) & +YPlane(0) & -YPlane(2) & +ZPlane(0) & -ZPlane(2)
+    open_box = (
+        +XPlane(0) & +XPlane(1) & +YPlane(0) & -YPlane(2) & +ZPlane(0) & -ZPlane(2)
+    )
     assert recognize_and_primitive(open_box) is None
-    empty_box = +XPlane(5) & -XPlane(2) & +YPlane(0) & -YPlane(2) & +ZPlane(0) & -ZPlane(2)
+    empty_box = (
+        +XPlane(5) & -XPlane(2) & +YPlane(0) & -YPlane(2) & +ZPlane(0) & -ZPlane(2)
+    )
     assert recognize_and_primitive(empty_box) is None
 
 
 def test_recognize_sphere_and_hollow_sphere():
     p1 = recognize_and_primitive(And([-Sphere(1, 2, 3, 5.0)]))
     assert p1 is not None and p1.tag == "sphere"
-    assert p1.attrs["rmin"] == pytest.approx(0.0) and p1.attrs["rmax"] == pytest.approx(5.0)
-    assert p1.attrs["startphi"] == pytest.approx(0.0) and p1.attrs["deltaphi"] == pytest.approx(360.0)
-    assert p1.attrs["starttheta"] == pytest.approx(0.0) and p1.attrs["deltatheta"] == pytest.approx(180.0)
+    assert p1.attrs["rmin"] == pytest.approx(0.0) and p1.attrs["rmax"] == pytest.approx(
+        5.0
+    )
+    assert p1.attrs["startphi"] == pytest.approx(0.0) and p1.attrs[
+        "deltaphi"
+    ] == pytest.approx(360.0)
+    assert p1.attrs["starttheta"] == pytest.approx(0.0) and p1.attrs[
+        "deltatheta"
+    ] == pytest.approx(180.0)
     assert np.allclose(p1.translation, [1, 2, 3])
     _assert_so3(p1.rotation)
     assert p1.bbox.minimums == pytest.approx((-4.0, -3.0, -2.0))
@@ -479,20 +644,28 @@ def test_recognize_sphere_and_hollow_sphere():
 
     p2 = recognize_and_primitive(-Sphere(1, 2, 3, 5.0) & +Sphere(1, 2, 3, 2.0))
     assert p2 is not None and p2.tag == "sphere"
-    assert p2.attrs["rmin"] == pytest.approx(2.0) and p2.attrs["rmax"] == pytest.approx(5.0)
+    assert p2.attrs["rmin"] == pytest.approx(2.0) and p2.attrs["rmax"] == pytest.approx(
+        5.0
+    )
 
     # Rejected sphere combinations: outside only, non-concentric, inner >= outer
     assert recognize_and_primitive(And([+Sphere(0, 0, 0, 2.0)])) is None
-    assert recognize_and_primitive(-Sphere(0, 0, 0, 5.0) & +Sphere(1, 0, 0, 2.0)) is None
-    assert recognize_and_primitive(-Sphere(0, 0, 0, 2.0) & +Sphere(0, 0, 0, 5.0)) is None
+    assert (
+        recognize_and_primitive(-Sphere(0, 0, 0, 5.0) & +Sphere(1, 0, 0, 2.0)) is None
+    )
+    assert (
+        recognize_and_primitive(-Sphere(0, 0, 0, 2.0) & +Sphere(0, 0, 0, 5.0)) is None
+    )
 
 
 def test_recognize_tube_hollow_and_sector():
     vol = (
         -CylinderParallelToZAxis(0, 0, 5.0)
         & +CylinderParallelToZAxis(0, 0, 2.0)
-        & +ZPlane(-3.0) & -ZPlane(7.0)
-        & +YPlane(0.0) & +XPlane(0.0)
+        & +ZPlane(-3.0)
+        & -ZPlane(7.0)
+        & +YPlane(0.0)
+        & +XPlane(0.0)
     )
     prim = recognize_and_primitive(vol)
     assert prim is not None and prim.tag == "tube"
@@ -534,22 +707,44 @@ def test_recognize_tube_hollow_and_sector():
     # Transform maps local +Z to world +Z, local +X to world +Y, local +Y to world -X
     R_tr, t_tr = transform_to_rt(tr)
     # Midpoint of local [120, 210] is 165 deg -> in world: R_tr @ [cos165, sin165, 2] + t_tr
-    mid_local_tube = np.array([3.0 * math.cos(math.radians(45)), 3.0 * math.sin(math.radians(45)), 0.0])
+    mid_local_tube = np.array(
+        [3.0 * math.cos(math.radians(45)), 3.0 * math.sin(math.radians(45)), 0.0]
+    )
     mid_world = rprim.rotation @ mid_local_tube + rprim.translation
-    expected_world = R_tr @ np.array([3.0 * math.cos(math.radians(165)), 3.0 * math.sin(math.radians(165)), 2.0]) + t_tr
+    expected_world = (
+        R_tr
+        @ np.array(
+            [3.0 * math.cos(math.radians(165)), 3.0 * math.sin(math.radians(165)), 2.0]
+        )
+        + t_tr
+    )
     assert np.allclose(mid_world, expected_world, atol=1e-6)
 
     # Reject unbounded cylinder, single radial plane (180 deg), and offset radial planes
     assert recognize_and_primitive(And([-CylinderParallelToZAxis(0, 0, 5.0)])) is None
-    assert recognize_and_primitive(-CylinderParallelToZAxis(0, 0, 5.0) & +ZPlane(0) & -ZPlane(5) & +XPlane(0)) is None
-    assert recognize_and_primitive(
-        -CylinderParallelToZAxis(0, 0, 5.0) & +ZPlane(0) & -ZPlane(5) & +XPlane(1.0) & +YPlane(0.0)
-    ) is None
+    assert (
+        recognize_and_primitive(
+            -CylinderParallelToZAxis(0, 0, 5.0) & +ZPlane(0) & -ZPlane(5) & +XPlane(0)
+        )
+        is None
+    )
+    assert (
+        recognize_and_primitive(
+            -CylinderParallelToZAxis(0, 0, 5.0)
+            & +ZPlane(0)
+            & -ZPlane(5)
+            & +XPlane(1.0)
+            & +YPlane(0.0)
+        )
+        is None
+    )
 
 
 def test_recognize_cone_valid_and_straddling_apex_rejected():
     # Valid frustum above apex z=0: z in [2, 6], tan(theta)=0.5 -> rmax1=1, rmax2=3
-    vol = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1) & +ZPlane(2.0) & -ZPlane(6.0)
+    vol = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1) & +ZPlane(2.0) & -ZPlane(6.0)
+    )
     prim = recognize_and_primitive(vol)
     assert prim is not None and prim.tag == "cone"
     assert prim.attrs["rmin1"] == pytest.approx(0.0)
@@ -565,18 +760,26 @@ def test_recognize_cone_valid_and_straddling_apex_rejected():
     assert prim.bbox.maximums == pytest.approx((3.0, 3.0, 6.0))
 
     # Review Focus #4: end planes straddling apex z=0 -> must return None
-    straddle = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=0) & +ZPlane(-2.0) & -ZPlane(2.0)
+    straddle = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=0) & +ZPlane(-2.0) & -ZPlane(2.0)
+    )
     assert recognize_and_primitive(straddle) is None
 
     # Wrong nappe for sheet=+1 -> must return None
-    wrong_nappe = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1) & +ZPlane(-6.0) & -ZPlane(-2.0)
+    wrong_nappe = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
+        & +ZPlane(-6.0)
+        & -ZPlane(-2.0)
+    )
     assert recognize_and_primitive(wrong_nappe) is None
 
     # Valid negative-side sheet=-1 frustum + radial sector
     neg_nappe = (
         -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=-1)
-        & +ZPlane(-6.0) & -ZPlane(-2.0)
-        & +XPlane(0.0) & +YPlane(0.0)
+        & +ZPlane(-6.0)
+        & -ZPlane(-2.0)
+        & +XPlane(0.0)
+        & +YPlane(0.0)
     )
     nprim = recognize_and_primitive(neg_nappe)
     assert nprim is not None and nprim.tag == "cone"
@@ -588,7 +791,8 @@ def test_recognize_cone_valid_and_straddling_apex_rejected():
     cone_with_bore = (
         -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
         & +CylinderParallelToZAxis(0, 0, 1.0)
-        & +ZPlane(2.0) & -ZPlane(6.0)
+        & +ZPlane(2.0)
+        & -ZPlane(6.0)
     )
     bprim = recognize_and_primitive(cone_with_bore)
     assert bprim is not None and bprim.tag == "cone"
@@ -600,7 +804,8 @@ def test_recognize_cone_valid_and_straddling_apex_rejected():
     bad_bore = (
         -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
         & +CylinderParallelToZAxis(0, 0, 2.0)
-        & +ZPlane(2.0) & -ZPlane(6.0)
+        & +ZPlane(2.0)
+        & -ZPlane(6.0)
     )
     assert recognize_and_primitive(bad_bore) is None
 
@@ -608,19 +813,25 @@ def test_recognize_cone_valid_and_straddling_apex_rejected():
     cyl_with_cone_bore = (
         -CylinderParallelToZAxis(0, 0, 4.0)
         & +ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1)
-        & +ZPlane(2.0) & -ZPlane(6.0)
+        & +ZPlane(2.0)
+        & -ZPlane(6.0)
     )
     cprim = recognize_and_primitive(cyl_with_cone_bore)
     assert cprim is not None and cprim.tag == "cone"
-    assert cprim.attrs["rmin1"] == pytest.approx(1.0) and cprim.attrs["rmax1"] == pytest.approx(4.0)
-    assert cprim.attrs["rmin2"] == pytest.approx(3.0) and cprim.attrs["rmax2"] == pytest.approx(4.0)
+    assert cprim.attrs["rmin1"] == pytest.approx(1.0) and cprim.attrs[
+        "rmax1"
+    ] == pytest.approx(4.0)
+    assert cprim.attrs["rmin2"] == pytest.approx(3.0) and cprim.attrs[
+        "rmax2"
+    ] == pytest.approx(4.0)
 
 
 def test_recognize_torus_and_sector():
     vol = (
         -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0)
         & +ToriParralleltoZAxis(0, 0, 0, a=10.0, b=1.0, c=1.0)
-        & +XPlane(0.0) & +YPlane(0.0)
+        & +XPlane(0.0)
+        & +YPlane(0.0)
     )
     prim = recognize_and_primitive(vol)
     assert prim is not None and prim.tag == "torus"
@@ -634,7 +845,9 @@ def test_recognize_torus_and_sector():
     assert prim.bbox.maximums == pytest.approx((13.0, 13.0, 3.0))
 
     # Full torus (0 planes)
-    full_tor = recognize_and_primitive(And([-ToriParralleltoZAxis(1, 2, 3, a=8.0, b=2.0, c=2.0)]))
+    full_tor = recognize_and_primitive(
+        And([-ToriParralleltoZAxis(1, 2, 3, a=8.0, b=2.0, c=2.0)])
+    )
     assert full_tor is not None and full_tor.tag == "torus"
     assert full_tor.attrs["rmin"] == pytest.approx(0.0)
     assert full_tor.attrs["rmax"] == pytest.approx(2.0)
@@ -643,26 +856,41 @@ def test_recognize_torus_and_sector():
     assert np.allclose(full_tor.translation, [1.0, 2.0, 3.0])
 
     # Reject mismatched r_major and 1-plane torus
-    assert recognize_and_primitive(
-        -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0)
-        & +ToriParralleltoZAxis(0, 0, 0, a=9.0, b=1.0, c=1.0)
-    ) is None
-    assert recognize_and_primitive(
-        -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0) & +XPlane(0.0)
-    ) is None
+    assert (
+        recognize_and_primitive(
+            -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0)
+            & +ToriParralleltoZAxis(0, 0, 0, a=9.0, b=1.0, c=1.0)
+        )
+        is None
+    )
+    assert (
+        recognize_and_primitive(
+            -ToriParralleltoZAxis(0, 0, 0, a=10.0, b=3.0, c=3.0) & +XPlane(0.0)
+        )
+        is None
+    )
 
 
 def _arb8_signed_area(attrs: dict[str, float], base_offset: int) -> float:
-    pts = [(attrs[f"v{i}x"], attrs[f"v{i}y"]) for i in range(1 + base_offset, 5 + base_offset)]
-    return 0.5 * sum(pts[i][0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * pts[i][1] for i in range(4))
+    pts = [
+        (attrs[f"v{i}x"], attrs[f"v{i}y"])
+        for i in range(1 + base_offset, 5 + base_offset)
+    ]
+    return 0.5 * sum(
+        pts[i][0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * pts[i][1]
+        for i in range(4)
+    )
 
 
 def test_recognize_arb8_trapezoid_and_5plane_wedge():
     # 6-plane frustum (trapezoid): z in [-2, 2], x tapers with z
     trd_vol = (
-        +ZPlane(-2.0) & -ZPlane(2.0)
-        & -Plane(1.0, 0.0, 0.25, 2.0) & -Plane(-1.0, 0.0, 0.25, 2.0)
-        & -Plane(0.0, 1.0, 0.0, 1.0) & -Plane(0.0, -1.0, 0.0, 1.0)
+        +ZPlane(-2.0)
+        & -ZPlane(2.0)
+        & -Plane(1.0, 0.0, 0.25, 2.0)
+        & -Plane(-1.0, 0.0, 0.25, 2.0)
+        & -Plane(0.0, 1.0, 0.0, 1.0)
+        & -Plane(0.0, -1.0, 0.0, 1.0)
     )
     p_trd = recognize_and_primitive(trd_vol)
     assert p_trd is not None and p_trd.tag == "arb8"
@@ -671,15 +899,29 @@ def test_recognize_arb8_trapezoid_and_5plane_wedge():
     assert _arb8_signed_area(p_trd.attrs, 0) < 0.0
     assert _arb8_signed_area(p_trd.attrs, 4) < 0.0
     # Verify bottom/top world vertices match the half-widths at z=-2 (x=+/-2.5) and z=+2 (x=+/-1.5)
-    bot_pts = [p_trd.rotation @ np.array([p_trd.attrs[f"v{i}x"], p_trd.attrs[f"v{i}y"], -2.0]) + p_trd.translation for i in range(1, 5)]
-    top_pts = [p_trd.rotation @ np.array([p_trd.attrs[f"v{i}x"], p_trd.attrs[f"v{i}y"], 2.0]) + p_trd.translation for i in range(5, 9)]
+    bot_pts = [
+        p_trd.rotation @ np.array([p_trd.attrs[f"v{i}x"], p_trd.attrs[f"v{i}y"], -2.0])
+        + p_trd.translation
+        for i in range(1, 5)
+    ]
+    top_pts = [
+        p_trd.rotation @ np.array([p_trd.attrs[f"v{i}x"], p_trd.attrs[f"v{i}y"], 2.0])
+        + p_trd.translation
+        for i in range(5, 9)
+    ]
     assert max(abs(p[0]) for p in bot_pts) == pytest.approx(2.5)
     assert max(abs(p[0]) for p in top_pts) == pytest.approx(1.5)
     assert p_trd.bbox.minimums == pytest.approx((-2.5, -1.0, -2.0))
     assert p_trd.bbox.maximums == pytest.approx((2.5, 1.0, 2.0))
 
     # 5-plane triangular prism (wedge): z in [0, 4], x >= 0, y >= 0, x + y <= 2
-    wedge = +ZPlane(0.0) & -ZPlane(4.0) & +XPlane(0.0) & +YPlane(0.0) & -Plane(1.0, 1.0, 0.0, 2.0)
+    wedge = (
+        +ZPlane(0.0)
+        & -ZPlane(4.0)
+        & +XPlane(0.0)
+        & +YPlane(0.0)
+        & -Plane(1.0, 1.0, 0.0, 2.0)
+    )
     p_wedge = recognize_and_primitive(wedge)
     assert p_wedge is not None and p_wedge.tag == "arb8"
     assert p_wedge.attrs["dz"] == pytest.approx(2.0)
@@ -698,16 +940,21 @@ def test_recognize_arb8_trapezoid_and_5plane_wedge():
 
     # Reject crossed/empty 6-plane set and 6-plane set with no anti-parallel bases
     crossed = (
-        +ZPlane(-2.0) & -ZPlane(2.0)
-        & -Plane(1.0, 0.0, 2.0, 1.0) & -Plane(-1.0, 0.0, 2.0, 1.0)
-        & +YPlane(-1.0) & -YPlane(1.0)
+        +ZPlane(-2.0)
+        & -ZPlane(2.0)
+        & -Plane(1.0, 0.0, 2.0, 1.0)
+        & -Plane(-1.0, 0.0, 2.0, 1.0)
+        & +YPlane(-1.0)
+        & -YPlane(1.0)
     )
     assert recognize_and_primitive(crossed) is None
 
     no_parallel_bases = (
         +ZPlane(0.0)
-        & -Plane(1.0, 0.0, 0.2, 2.0) & -Plane(-1.0, 0.0, 0.2, 2.0)
-        & -Plane(0.0, 1.0, 0.2, 2.0) & -Plane(0.0, -1.0, 0.2, 2.0)
+        & -Plane(1.0, 0.0, 0.2, 2.0)
+        & -Plane(-1.0, 0.0, 0.2, 2.0)
+        & -Plane(0.0, 1.0, 0.2, 2.0)
+        & -Plane(0.0, -1.0, 0.2, 2.0)
         & -Plane(0.1, 0.1, 1.0, 2.0)
     )
     assert recognize_and_primitive(no_parallel_bases) is None
@@ -716,12 +963,16 @@ def test_recognize_arb8_trapezoid_and_5plane_wedge():
 def test_recognize_macrobodies():
     rpp = recognize_macrobody_primitive(-RectangularParallelepiped(-1, 3, -2, 2, 0, 6))
     assert rpp is not None and rpp.tag == "box"
-    assert [rpp.attrs["x"], rpp.attrs["y"], rpp.attrs["z"]] == pytest.approx([4.0, 4.0, 6.0])
+    assert [rpp.attrs["x"], rpp.attrs["y"], rpp.attrs["z"]] == pytest.approx(
+        [4.0, 4.0, 6.0]
+    )
     assert np.allclose(rpp.translation, [1.0, 0.0, 3.0])
 
     box = recognize_macrobody_primitive(-Box(1, 2, 3, 2, 0, 0, 0, 4, 0, 0, 0, 6))
     assert box is not None and box.tag == "box"
-    assert [box.attrs["x"], box.attrs["y"], box.attrs["z"]] == pytest.approx([2.0, 4.0, 6.0])
+    assert [box.attrs["x"], box.attrs["y"], box.attrs["z"]] == pytest.approx(
+        [2.0, 4.0, 6.0]
+    )
     assert np.allclose(box.translation, [2.0, 4.0, 6.0])
     _assert_so3(box.rotation)
 
@@ -730,7 +981,9 @@ def test_recognize_macrobodies():
     assert lh_box is not None and lh_box.tag == "box"
     _assert_so3(lh_box.rotation)
     assert np.allclose(lh_box.translation, [1.0, 2.0, -3.0])
-    assert recognize_macrobody_primitive(-Box(0, 0, 0, 2, 0, 0, 1, 2, 0, 0, 0, 3)) is None
+    assert (
+        recognize_macrobody_primitive(-Box(0, 0, 0, 2, 0, 0, 1, 2, 0, 0, 0, 3)) is None
+    )
 
     rcc = recognize_macrobody_primitive(-RightCircularCylinder(0, 0, 0, 0, 0, 10, 3.0))
     assert rcc is not None and rcc.tag == "tube"
@@ -742,15 +995,23 @@ def test_recognize_macrobodies():
     _assert_so3(rcc.rotation)
 
     # +Macrobody skipped
-    assert recognize_macrobody_primitive(+RectangularParallelepiped(0, 1, 0, 1, 0, 1)) is None
-    assert recognize_and_primitive(And([+RectangularParallelepiped(0, 1, 0, 1, 0, 1)])) is None
+    assert (
+        recognize_macrobody_primitive(+RectangularParallelepiped(0, 1, 0, 1, 0, 1))
+        is None
+    )
+    assert (
+        recognize_and_primitive(And([+RectangularParallelepiped(0, 1, 0, 1, 0, 1)]))
+        is None
+    )
 
     # Macrobodies with Transform and inside multi-term And
     tr = Transform(
         lateral=(10.0, -5.0, 2.0),
         rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),
     )
-    rcc_tr = recognize_macrobody_primitive(-RightCircularCylinder(0, 0, 0, 0, 0, 4, 2.0, transform=tr))
+    rcc_tr = recognize_macrobody_primitive(
+        -RightCircularCylinder(0, 0, 0, 0, 0, 4, 2.0, transform=tr)
+    )
     assert rcc_tr is not None and rcc_tr.tag == "tube"
     assert np.allclose(rcc_tr.translation, [10.0, -5.0, 4.0])
     _assert_so3(rcc_tr.rotation)
@@ -759,7 +1020,11 @@ def test_recognize_macrobodies():
     assert recognize_and_primitive(rpp_multi) is not None
     assert recognize_and_primitive(rpp_multi).tag == "box"
 
-    rcc_sector = -RightCircularCylinder(0, 0, 0, 0, 0, 6, 3.0, transform=tr) & +XPlane(10.0) & +YPlane(-5.0)
+    rcc_sector = (
+        -RightCircularCylinder(0, 0, 0, 0, 0, 6, 3.0, transform=tr)
+        & +XPlane(10.0)
+        & +YPlane(-5.0)
+    )
     rcc_sec_prim = recognize_and_primitive(rcc_sector)
     assert rcc_sec_prim is not None and rcc_sec_prim.tag == "tube"
     assert rcc_sec_prim.attrs["deltaphi"] == pytest.approx(90.0)
@@ -773,9 +1038,12 @@ def test_recognize_transforms_skewed_arb8_and_fallbacks():
     )
     # Skewed parallelepiped (non-orthogonal bases -> R1 rejects, R6 arb8 accepts)
     skew = (
-        +ZPlane(0.0, transform=tr) & -ZPlane(2.0, transform=tr)
-        & +YPlane(0.0, transform=tr) & -YPlane(2.0, transform=tr)
-        & -Plane(1.0, 0.0, -0.5, 2.0, transform=tr) & -Plane(-1.0, 0.0, 0.5, 0.0, transform=tr)
+        +ZPlane(0.0, transform=tr)
+        & -ZPlane(2.0, transform=tr)
+        & +YPlane(0.0, transform=tr)
+        & -YPlane(2.0, transform=tr)
+        & -Plane(1.0, 0.0, -0.5, 2.0, transform=tr)
+        & -Plane(-1.0, 0.0, 0.5, 0.0, transform=tr)
     )
     p_skew = recognize_and_primitive(skew)
     assert p_skew is not None and p_skew.tag == "arb8"
@@ -785,13 +1053,21 @@ def test_recognize_transforms_skewed_arb8_and_fallbacks():
     assert _arb8_signed_area(p_skew.attrs, 4) < 0.0
 
     # Rotated cone & rotated torus via Transform
-    cone_tr = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1, transform=tr) & +ZPlane(2.0, transform=tr) & -ZPlane(6.0, transform=tr)
+    cone_tr = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=1, transform=tr)
+        & +ZPlane(2.0, transform=tr)
+        & -ZPlane(6.0, transform=tr)
+    )
     p_cone_tr = recognize_and_primitive(cone_tr)
     assert p_cone_tr is not None and p_cone_tr.tag == "cone"
     assert np.allclose(p_cone_tr.translation, [1.0, 2.0, 7.0])
     _assert_so3(p_cone_tr.rotation)
 
-    tor_tr = -ToriParralleltoZAxis(0, 0, 0, a=8.0, b=2.0, c=2.0, transform=tr) & +XPlane(1.0) & +YPlane(2.0)
+    tor_tr = (
+        -ToriParralleltoZAxis(0, 0, 0, a=8.0, b=2.0, c=2.0, transform=tr)
+        & +XPlane(1.0)
+        & +YPlane(2.0)
+    )
     p_tor_tr = recognize_and_primitive(tor_tr)
     assert p_tor_tr is not None and p_tor_tr.tag == "torus"
     assert p_tor_tr.attrs["deltaphi"] == pytest.approx(90.0)
@@ -799,7 +1075,13 @@ def test_recognize_transforms_skewed_arb8_and_fallbacks():
     _assert_so3(p_tor_tr.rotation)
 
     # X-extruded 5-plane wedge: bases on X, check all 8 world vertices lie inside all 5 half-spaces
-    x_wedge = +XPlane(1.0) & -XPlane(5.0) & +YPlane(0.0) & +ZPlane(0.0) & -Plane(0.0, 1.0, 1.0, 3.0)
+    x_wedge = (
+        +XPlane(1.0)
+        & -XPlane(5.0)
+        & +YPlane(0.0)
+        & +ZPlane(0.0)
+        & -Plane(0.0, 1.0, 1.0, 3.0)
+    )
     p_xw = recognize_and_primitive(x_wedge)
     assert p_xw is not None and p_xw.tag == "arb8"
     assert p_xw.attrs["dz"] == pytest.approx(2.0)
@@ -809,20 +1091,38 @@ def test_recognize_transforms_skewed_arb8_and_fallbacks():
     x_planes = [half_volume_to_canonical(hv) for hv in x_wedge.boolean.sub_booleans]
     for idx in range(1, 9):
         z_loc = -p_xw.attrs["dz"] if idx <= 4 else p_xw.attrs["dz"]
-        v_world = p_xw.rotation @ np.array([p_xw.attrs[f"v{idx}x"], p_xw.attrs[f"v{idx}y"], z_loc]) + p_xw.translation
+        v_world = (
+            p_xw.rotation
+            @ np.array([p_xw.attrs[f"v{idx}x"], p_xw.attrs[f"v{idx}y"], z_loc])
+            + p_xw.translation
+        )
         for cp in x_planes:
             assert float(cp.normal @ v_world) <= cp.d + 1e-6
 
     # HalfVolume wrapped directly, Or, and unsupported GeneralQuadratic
     assert recognize_and_primitive(-Sphere(0, 0, 0, 3.0)).tag == "sphere"
     assert recognize_and_primitive(-Sphere(0, 0, 0, 2) | -Sphere(3, 0, 0, 2)) is None
-    assert recognize_and_primitive(
-        And([-GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)])
-    ) is None
+    assert (
+        recognize_and_primitive(
+            And(
+                [
+                    -GeneralQuadratic(
+                        a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+                    )
+                ]
+            )
+        )
+        is None
+    )
 
 
 def test_material_gdml_wo_and_ao_conversion():
-    m_wo = Material(name="Steel", density=7.85, composition={"Fe": 0.7, "Cr": 0.3}, fraction_type="wo")
+    m_wo = Material(
+        name="Steel",
+        density=7.85,
+        composition={"Fe": 0.7, "Cr": 0.3},
+        fraction_type="wo",
+    )
     root = ET.fromstring(m_wo.gdml_xml_tag.as_string)
     assert root.tag == "material" and root.attrib["name"] == "Steel"
     d_el = root.find("D")
@@ -831,16 +1131,33 @@ def test_material_gdml_wo_and_ao_conversion():
     assert sum(fracs.values()) == pytest.approx(1.0, rel=1e-5)
 
     # Atomic fraction H2O (2/3 H1, 1/3 O16) -> weight fraction O16 ~ 16/18 = 0.8889
-    m_ao = Material(name="Water", density=1.0, composition={"H1": 2.0, "O16": 1.0}, fraction_type="ao")
+    m_ao = Material(
+        name="Water",
+        density=1.0,
+        composition={"H1": 2.0, "O16": 1.0},
+        fraction_type="ao",
+    )
     root_ao = ET.fromstring(m_ao.gdml_xml_tag.as_string)
-    fracs_ao = {f.attrib["ref"]: float(f.attrib["n"]) for f in root_ao.findall("fraction")}
+    fracs_ao = {
+        f.attrib["ref"]: float(f.attrib["n"]) for f in root_ao.findall("fraction")
+    }
     assert fracs_ao["O16"] == pytest.approx(16.0 / (16.0 + 2 * 1.007825), rel=1e-2)
     assert sum(fracs_ao.values()) == pytest.approx(1.0, rel=1e-5)
 
 
 def test_materials_gdml_deduplicates_isotopes_and_handles_dict():
-    m1 = Material(name="MatA", density=1.0, composition={"H1": 0.5, "O16": 0.5}, fraction_type="wo")
-    m2 = Material(name="MatB", density=2.0, composition={"H1": 0.2, "O16": 0.8}, fraction_type="wo")
+    m1 = Material(
+        name="MatA",
+        density=1.0,
+        composition={"H1": 0.5, "O16": 0.5},
+        fraction_type="wo",
+    )
+    m2 = Material(
+        name="MatB",
+        density=2.0,
+        composition={"H1": 0.2, "O16": 0.8},
+        fraction_type="wo",
+    )
     mats = Materials({"a": m1, "b": m2})
     root = ET.fromstring(mats.gdml_xml_tag.as_string)
     assert root.tag == "materials"
@@ -851,8 +1168,18 @@ def test_materials_gdml_deduplicates_isotopes_and_handles_dict():
 
 
 def test_materials_gdml_isotope_attributes_elements_zaids_list_and_edge_cases():
-    m_elem = Material(name="Steel", density=7.85, composition={"Fe": 70.0, "Cr": 30.0}, fraction_type="wo")
-    m_zaid = Material(name="Fuel", density=10.5, composition={"92235": 0.05, "92238": 0.95}, fraction_type="ao")
+    m_elem = Material(
+        name="Steel",
+        density=7.85,
+        composition={"Fe": 70.0, "Cr": 30.0},
+        fraction_type="wo",
+    )
+    m_zaid = Material(
+        name="Fuel",
+        density=10.5,
+        composition={"92235": 0.05, "92238": 0.95},
+        fraction_type="ao",
+    )
     m_unnamed = Material(density=1.0, composition={"H1": 1.0}, number=7)
     m_empty = Material(name="VoidLike", density=0.0, composition={})
 
@@ -873,7 +1200,9 @@ def test_materials_gdml_isotope_attributes_elements_zaids_list_and_edge_cases():
 
     assert len(iso_by_name) == len(root.findall("isotope"))
     assert len(elem_by_name) == len(root.findall("element"))
-    assert {"Fe56_iso", "Cr52_iso", "U235_iso", "U238_iso", "H1_iso"}.issubset(iso_by_name)
+    assert {"Fe56_iso", "Cr52_iso", "U235_iso", "U238_iso", "H1_iso"}.issubset(
+        iso_by_name
+    )
     assert {"Fe56", "Cr52", "U235", "U238", "H1"}.issubset(elem_by_name)
 
     assert iso_by_name["U235_iso"].attrib["Z"] == "92"
@@ -898,7 +1227,9 @@ def test_materials_gdml_isotope_attributes_elements_zaids_list_and_edge_cases():
         if mat_el.attrib["name"] == "VoidLike":
             assert fracs == []
         else:
-            assert sum(float(f.attrib["n"]) for f in fracs) == pytest.approx(1.0, rel=1e-6)
+            assert sum(float(f.attrib["n"]) for f in fracs) == pytest.approx(
+                1.0, rel=1e-6
+            )
             for f in fracs:
                 assert f.attrib["ref"] in elem_by_name
 
@@ -947,15 +1278,39 @@ _SHAPER_ALLOWED_SOLIDS = {
 
 def _rot_xyz(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
     rx, ry, rz = map(math.radians, (rx_deg, ry_deg, rz_deg))
-    Rx = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(rx), -math.sin(rx)], [0.0, math.sin(rx), math.cos(rx)]])
-    Ry = np.array([[math.cos(ry), 0.0, math.sin(ry)], [0.0, 1.0, 0.0], [-math.sin(ry), 0.0, math.cos(ry)]])
-    Rz = np.array([[math.cos(rz), -math.sin(rz), 0.0], [math.sin(rz), math.cos(rz), 0.0], [0.0, 0.0, 1.0]])
+    Rx = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, math.cos(rx), -math.sin(rx)],
+            [0.0, math.sin(rx), math.cos(rx)],
+        ]
+    )
+    Ry = np.array(
+        [
+            [math.cos(ry), 0.0, math.sin(ry)],
+            [0.0, 1.0, 0.0],
+            [-math.sin(ry), 0.0, math.cos(ry)],
+        ]
+    )
+    Rz = np.array(
+        [
+            [math.cos(rz), -math.sin(rz), 0.0],
+            [math.sin(rz), math.cos(rz), 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
     return Rz @ Ry @ Rx
 
 
 def _assert_valid_gdml_structure_and_ids(root: ET.Element) -> None:
     assert root.tag == "gdml"
-    assert [child.tag for child in root] == ["define", "materials", "solids", "structure", "setup"]
+    assert [child.tag for child in root] == [
+        "define",
+        "materials",
+        "solids",
+        "structure",
+        "setup",
+    ]
     assert all(el.tag in _SHAPER_ALLOWED_SOLIDS for el in root.findall("./solids/*"))
 
     # Global xs:ID uniqueness across define / materials / solids / structure / setup
@@ -986,8 +1341,13 @@ def _assert_valid_gdml_structure_and_ids(root: ET.Element) -> None:
         if sol.tag in ("union", "subtraction", "intersection"):
             assert sol.find("first").attrib["ref"] in solid_names
             assert sol.find("second").attrib["ref"] in solid_names
-            assert sol.find("firstposition") is None and sol.find("firstrotation") is None
-            assert sol.find("firstpositionref") is None and sol.find("firstrotationref") is None
+            assert (
+                sol.find("firstposition") is None and sol.find("firstrotation") is None
+            )
+            assert (
+                sol.find("firstpositionref") is None
+                and sol.find("firstrotationref") is None
+            )
             posref = sol.find("positionref")
             rotref = sol.find("rotationref")
             if posref is not None:
@@ -1043,9 +1403,15 @@ def test_gdml_name_sanitization_and_dedup():
     assert sanitize_gdml_name("-dash.name") == "_-dash.name"
     assert sanitize_gdml_name("") == "unnamed"
 
-    m1 = Material(name="1st Mat (A)", density=7.8, composition={"Fe": 1.0}, fraction_type="wo")
-    m2 = Material(name="1st Mat (A)", density=8.0, composition={"Cu": 1.0}, fraction_type="wo")
-    m_collide_elem = Material(name="H1", density=1.0, composition={"H1": 1.0}, fraction_type="wo")
+    m1 = Material(
+        name="1st Mat (A)", density=7.8, composition={"Fe": 1.0}, fraction_type="wo"
+    )
+    m2 = Material(
+        name="1st Mat (A)", density=8.0, composition={"Cu": 1.0}, fraction_type="wo"
+    )
+    m_collide_elem = Material(
+        name="H1", density=1.0, composition={"H1": 1.0}, fraction_type="wo"
+    )
 
     c1 = Cell(volume=-Sphere(0, 0, 0, 2.0), material=m1, name="1st Part (A)")
     c2 = Cell(volume=-Sphere(10, 0, 0, 2.0), material=m2, name="1st Part (A)")
@@ -1055,7 +1421,11 @@ def test_gdml_name_sanitization_and_dedup():
     root = ET.fromstring(model_to_gdml_string(Model(cells=[c1, c2, c3, c4])))
     _assert_valid_gdml_structure_and_ids(root)
 
-    vols = [v.attrib["name"] for v in root.findall("./structure/volume") if v.attrib["name"] != "world"]
+    vols = [
+        v.attrib["name"]
+        for v in root.findall("./structure/volume")
+        if v.attrib["name"] != "world"
+    ]
     assert len(vols) == 4 and len(set(vols)) == 4
     assert "_1st_Part__A_" in vols
 
@@ -1063,7 +1433,12 @@ def test_gdml_name_sanitization_and_dedup():
 def test_gdml_halfspace_subtraction_and_all_positive_and():
     # Box with cylindrical hole -> recognizes box (6 planes + 1 cylinder = 7) -> uses <subtraction>
     box_with_hole = (
-        +XPlane(-5) & -XPlane(5) & +YPlane(-5) & -YPlane(5) & +ZPlane(-5) & -ZPlane(5)
+        +XPlane(-5)
+        & -XPlane(5)
+        & +YPlane(-5)
+        & -YPlane(5)
+        & +ZPlane(-5)
+        & -ZPlane(5)
         & +CylinderParallelToZAxis(0, 0, 2.0)
     )
     root = ET.fromstring(
@@ -1087,7 +1462,9 @@ def test_gdml_halfspace_subtraction_and_all_positive_and():
     assert root_pos.find("./solids/subtraction") is not None
 
     # +Macrobody subtraction
-    macro_sub = -RectangularParallelepiped(-4, 4, -4, 4, -4, 4) & +RightCircularCylinder(0, 0, -5, 0, 0, 10, 1.5)
+    macro_sub = -RectangularParallelepiped(
+        -4, 4, -4, 4, -4, 4
+    ) & +RightCircularCylinder(0, 0, -5, 0, 0, 10, 1.5)
     root_macro = ET.fromstring(
         model_to_gdml_string(Model(cells=[Cell(volume=macro_sub, name="macro_hole")]))
     )
@@ -1105,13 +1482,19 @@ def test_gdml_empty_and_graveyard_only_model():
     assert root.find("./setup/world").attrib["ref"] == "world"
     assert root.find("./structure/volume[@name='world']") is not None
     assert len(root.findall("./structure/volume[@name='world']/physvol")) == 0
-    world_solid_ref = root.find("./structure/volume[@name='world']/solidref").attrib["ref"]
+    world_solid_ref = root.find("./structure/volume[@name='world']/solidref").attrib[
+        "ref"
+    ]
     world_box = root.find(f"./solids/box[@name='{world_solid_ref}']")
-    assert world_box is not None and float(world_box.attrib["x"]) == pytest.approx(100.0)
+    assert world_box is not None and float(world_box.attrib["x"]) == pytest.approx(
+        100.0
+    )
 
     # Scaled empty model
     root_scaled = ET.fromstring(model_to_gdml_string(m_empty, lunit="mm", scale=10.0))
-    w_ref_s = root_scaled.find("./structure/volume[@name='world']/solidref").attrib["ref"]
+    w_ref_s = root_scaled.find("./structure/volume[@name='world']/solidref").attrib[
+        "ref"
+    ]
     w_box_s = root_scaled.find(f"./solids/box[@name='{w_ref_s}']")
     assert float(w_box_s.attrib["x"]) == pytest.approx(1000.0)
     assert w_box_s.attrib["lunit"] == "mm"
@@ -1137,7 +1520,9 @@ def test_gdml_rejects_universe_fill():
         model_to_gdml_string(Model(cells=[c]))
 
     # Even a void-named cell with universe_fill must raise NotImplementedError
-    c_void = Cell(volume=-Sphere(0, 0, 0, 2.0), name="void_filled", universe_fill=UniverseFill(u))
+    c_void = Cell(
+        volume=-Sphere(0, 0, 0, 2.0), name="void_filled", universe_fill=UniverseFill(u)
+    )
     with pytest.raises(NotImplementedError):
         model_to_gdml_string(Model(cells=[c_void]))
 
@@ -1150,7 +1535,9 @@ def test_gdml_or_balanced_union_and_relative_placement():
     s3 = -Sphere(15, 0, 0, 1.0)
     u_vol = Volume(Or([s0, s1, s2, s3]))
 
-    root = ET.fromstring(model_to_gdml_string(Model(cells=[Cell(volume=u_vol, name="quad")])))
+    root = ET.fromstring(
+        model_to_gdml_string(Model(cells=[Cell(volume=u_vol, name="quad")]))
+    )
     _assert_valid_gdml_structure_and_ids(root)
     solids_by_name = {el.attrib["name"]: el for el in root.findall("./solids/*")}
     quad_solid = root.find("./structure/volume[@name='quad']/solidref").attrib["ref"]
@@ -1159,17 +1546,36 @@ def test_gdml_or_balanced_union_and_relative_placement():
         el = solids_by_name[name]
         if el.tag != "union":
             return 0
-        return 1 + max(_union_depth(el.find("first").attrib["ref"]), _union_depth(el.find("second").attrib["ref"]))
+        return 1 + max(
+            _union_depth(el.find("first").attrib["ref"]),
+            _union_depth(el.find("second").attrib["ref"]),
+        )
 
     assert _union_depth(quad_solid) == 2
 
     # Relative placement: rotated & translated first operand, translated second operand
-    box_a = -RectangularParallelepiped(-1, 1, -1, 1, -1, 1, transform=Transform(
-        lateral=(10.0, 0.0, 0.0),
-        rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),  # +90 deg around Z
-    ))
+    box_a = -RectangularParallelepiped(
+        -1,
+        1,
+        -1,
+        1,
+        -1,
+        1,
+        transform=Transform(
+            lateral=(10.0, 0.0, 0.0),
+            rotation_matrix=(
+                (90, 0, 90),
+                (180, 90, 90),
+                (90, 90, 0),
+            ),  # +90 deg around Z
+        ),
+    )
     sph_b = -Sphere(10.0, 3.0, 0.0, 0.5)
-    root_rel = ET.fromstring(model_to_gdml_string(Model(cells=[Cell(volume=Volume(Or([box_a, sph_b])), name="rel")])))
+    root_rel = ET.fromstring(
+        model_to_gdml_string(
+            Model(cells=[Cell(volume=Volume(Or([box_a, sph_b])), name="rel")])
+        )
+    )
     _assert_valid_gdml_structure_and_ids(root_rel)
 
     union_el = root_rel.find("./solids/union")
@@ -1178,13 +1584,21 @@ def test_gdml_or_balanced_union_and_relative_placement():
     posref = union_el.find("positionref")
     assert posref is not None
     pos_el = root_rel.find(f"./define/position[@name='{posref.attrib['ref']}']")
-    assert [float(pos_el.attrib[k]) for k in ("x", "y", "z")] == pytest.approx([3.0, 0.0, 0.0], abs=1e-7)
+    assert [float(pos_el.attrib[k]) for k in ("x", "y", "z")] == pytest.approx(
+        [3.0, 0.0, 0.0], abs=1e-7
+    )
 
     # Resulting PlacedSolid carries (t_A, R_A) out to <physvol> with passive=True
     pv = root_rel.find("./structure/volume[@name='world']/physvol")
-    pv_pos = root_rel.find(f"./define/position[@name='{pv.find('positionref').attrib['ref']}']")
-    pv_rot = root_rel.find(f"./define/rotation[@name='{pv.find('rotationref').attrib['ref']}']")
-    assert [float(pv_pos.attrib[k]) for k in ("x", "y", "z")] == pytest.approx([10.0, 0.0, 0.0], abs=1e-7)
+    pv_pos = root_rel.find(
+        f"./define/position[@name='{pv.find('positionref').attrib['ref']}']"
+    )
+    pv_rot = root_rel.find(
+        f"./define/rotation[@name='{pv.find('rotationref').attrib['ref']}']"
+    )
+    assert [float(pv_pos.attrib[k]) for k in ("x", "y", "z")] == pytest.approx(
+        [10.0, 0.0, 0.0], abs=1e-7
+    )
     rx, ry, rz = (float(pv_rot.attrib[k]) for k in ("x", "y", "z"))
     # R_A is +90 deg around Z => passive=True gives R_A^T = Rz(-90)
     assert np.allclose(_rot_xyz(rx, ry, rz).T, _rot_xyz(0.0, 0.0, 90.0), atol=1e-7)
@@ -1198,12 +1612,16 @@ def test_gdml_scale_volume_bboxes_cell_transform_and_write(tmp_path):
         lateral=(5.0, 0.0, 0.0),
         rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),  # +90 deg around Z
     )
-    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    mat = Material(
+        name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo"
+    )
     cell = Cell(volume=cyl_vol, material=mat, name="rod", transform=tr_cell)
     model = Model(cells=[cell])
 
     out_path = tmp_path / "nested" / "rod.gdml"
-    write_gdml(model, out_path, volume_bboxes={id(cyl_vol): tight_bbox}, lunit="mm", scale=10.0)
+    write_gdml(
+        model, out_path, volume_bboxes={id(cyl_vol): tight_bbox}, lunit="mm", scale=10.0
+    )
     assert out_path.exists()
 
     root = ET.fromstring(out_path.read_text())
@@ -1216,10 +1634,14 @@ def test_gdml_scale_volume_bboxes_cell_transform_and_write(tmp_path):
 
     # Physvol position is scaled (50, 0, 0) and passive rotation reconstructs +90 deg around Z
     pv = root.find("./structure/volume[@name='world']/physvol")
-    pv_pos = root.find(f"./define/position[@name='{pv.find('positionref').attrib['ref']}']")
+    pv_pos = root.find(
+        f"./define/position[@name='{pv.find('positionref').attrib['ref']}']"
+    )
     assert float(pv_pos.attrib["x"]) == pytest.approx(50.0)
     assert pv_pos.attrib["unit"] == "mm"
-    pv_rot = root.find(f"./define/rotation[@name='{pv.find('rotationref').attrib['ref']}']")
+    pv_rot = root.find(
+        f"./define/rotation[@name='{pv.find('rotationref').attrib['ref']}']"
+    )
     rx, ry, rz = (float(pv_rot.attrib[k]) for k in ("x", "y", "z"))
     assert np.allclose(_rot_xyz(rx, ry, rz).T, _rot_xyz(0.0, 0.0, 90.0), atol=1e-7)
 
@@ -1229,7 +1651,13 @@ def test_gdml_scale_volume_bboxes_cell_transform_and_write(tmp_path):
     assert float(w_box.attrib["x"]) > 120.0
 
     # Idempotent to_string() and aunit="rad"
-    exporter = GDMLExporter(model, volume_bboxes={id(cyl_vol): tight_bbox}, lunit="mm", aunit="rad", scale=10.0)
+    exporter = GDMLExporter(
+        model,
+        volume_bboxes={id(cyl_vol): tight_bbox},
+        lunit="mm",
+        aunit="rad",
+        scale=10.0,
+    )
     xml_rad = exporter.to_string()
     assert xml_rad == exporter.to_string()
     root_rad = ET.fromstring(xml_rad)
@@ -1248,10 +1676,16 @@ def test_gdml_halfspace_fallback_ellipsoid_eltube_cone_torus_and_errors():
         lateral=(1.0, 2.0, 3.0),
         rotation_matrix=((90, 0, 90), (180, 90, 90), (90, 90, 0)),
     )
-    gq_ell = GeneralQuadratic(a=0.25, b=1 / 9, c=1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0, transform=tr)
-    gq_ecyl = GeneralQuadratic(a=0.25, b=1 / 9, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_ell = GeneralQuadratic(
+        a=0.25, b=1 / 9, c=1 / 16, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0, transform=tr
+    )
+    gq_ecyl = GeneralQuadratic(
+        a=0.25, b=1 / 9, c=0.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     cone_single = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=-1) & +XPlane(-5.0)
-    cone_double = -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=0) & +ZPlane(-3.0) & -ZPlane(3.0)
+    cone_double = (
+        -ConeParallelToZAxis(0, 0, 0, t_sq=0.25, sheet=0) & +ZPlane(-3.0) & -ZPlane(3.0)
+    )
     tor_plane = -ToriParralleltoZAxis(0, 0, 0, a=8.0, b=2.0, c=2.0) & +ZPlane(-1.0)
 
     cells = [
@@ -1262,17 +1696,23 @@ def test_gdml_halfspace_fallback_ellipsoid_eltube_cone_torus_and_errors():
         Cell(volume=tor_plane, name="tor_p"),
     ]
     root = ET.fromstring(
-        model_to_gdml_string(Model(cells=cells), bbox=BoundingBox(-12, 12, -12, 12, -12, 12))
+        model_to_gdml_string(
+            Model(cells=cells), bbox=BoundingBox(-12, 12, -12, 12, -12, 12)
+        )
     )
     _assert_valid_gdml_structure_and_ids(root)
 
     ell_el = root.find("./solids/ellipsoid")
     assert ell_el is not None
-    assert sorted([float(ell_el.attrib[k]) for k in ("ax", "by", "cz")]) == pytest.approx([2.0, 3.0, 4.0], rel=1e-5)
+    assert sorted(
+        [float(ell_el.attrib[k]) for k in ("ax", "by", "cz")]
+    ) == pytest.approx([2.0, 3.0, 4.0], rel=1e-5)
 
     eltube_el = root.find("./solids/eltube")
     assert eltube_el is not None
-    assert sorted([float(eltube_el.attrib["dx"]), float(eltube_el.attrib["dy"])]) == pytest.approx([2.0, 3.0], rel=1e-5)
+    assert sorted(
+        [float(eltube_el.attrib["dx"]), float(eltube_el.attrib["dy"])]
+    ) == pytest.approx([2.0, 3.0], rel=1e-5)
     # dz is half-length (reach > half-diagonal of padded bbox)
     assert float(eltube_el.attrib["dz"]) > 20.0
 
@@ -1282,9 +1722,13 @@ def test_gdml_halfspace_fallback_ellipsoid_eltube_cone_torus_and_errors():
     assert root.find("./solids/torus") is not None
 
     # Unsupported hyperboloid raises ValueError
-    gq_hyp = GeneralQuadratic(a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0)
+    gq_hyp = GeneralQuadratic(
+        a=1.0, b=1.0, c=-1.0, d=0, e=0, f=0, g=0, h=0, j=0, k=-1.0
+    )
     with pytest.raises(ValueError, match="hyperboloid|not supported"):
-        GDMLExporter(Model(cells=[Cell(volume=Volume(-gq_hyp), name="bad")])).to_string()
+        GDMLExporter(
+            Model(cells=[Cell(volume=Volume(-gq_hyp), name="bad")])
+        ).to_string()
 
 
 # ---------------------------------------------------------------------------
@@ -1293,8 +1737,12 @@ def test_gdml_halfspace_fallback_ellipsoid_eltube_cone_torus_and_errors():
 
 
 def test_model_write_gdml_end_to_end(tmp_path):
-    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
-    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    mat = Material(
+        name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo"
+    )
+    box_vol = (
+        +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    )
     m = Model(cells=[Cell(volume=box_vol, material=mat, name="shield")])
     out = tmp_path / "sub" / "shield.gdml"
     m.write_gdml(out, lunit="mm", scale=10.0)
@@ -1305,7 +1753,13 @@ def test_model_write_gdml_end_to_end(tmp_path):
     shield_ref = root.find("./structure/volume[@name='shield']/solidref").attrib["ref"]
     box_el = root.find(f"./solids/box[@name='{shield_ref}']")
     assert box_el is not None and box_el.attrib["lunit"] == "mm"
-    assert sorted([float(box_el.attrib["x"]), float(box_el.attrib["y"]), float(box_el.attrib["z"])]) == pytest.approx([20.0, 40.0, 60.0])
+    assert sorted(
+        [
+            float(box_el.attrib["x"]),
+            float(box_el.attrib["y"]),
+            float(box_el.attrib["z"]),
+        ]
+    ) == pytest.approx([20.0, 40.0, 60.0])
 
 
 def test_model_gdml_string_and_package_export():
@@ -1315,8 +1769,12 @@ def test_model_gdml_string_and_package_export():
     assert mcio.gdml.write_gdml is write_gdml
     assert mcio.gdml.model_to_gdml_string is model_to_gdml_string
 
-    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
-    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    mat = Material(
+        name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo"
+    )
+    box_vol = (
+        +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    )
     m = Model(cells=[Cell(volume=box_vol, material=mat, name="shield")])
     xml = m.gdml_string
     assert xml == model_to_gdml_string(m)
@@ -1330,20 +1788,29 @@ def test_model_gdml_string_and_package_export():
 # ---------------------------------------------------------------------------
 
 
-def test_decomposer_generate_mcio_model_without_void_octree(monkeypatch):
+def test_decomposer_generate_mcio_model_without_void_octree(monkeypatch, tmp_path):
     from types import SimpleNamespace
+
     import mcio.decompose as decompose_mod
     from mcio.cell import Cell
     from mcio.decompose import Decomposer
     from mcio.source import Point
 
+    void_calls = 0
+
     def _fail_void_octree(*args, **kwargs):
-        raise AssertionError("generate_mcio_void_octree must not be called when _void_octree is None")
+        nonlocal void_calls
+        void_calls += 1
+        raise RuntimeError("lazy void_octree triggered")
 
     monkeypatch.setattr(decompose_mod, "generate_mcio_void_octree", _fail_void_octree)
 
-    mat = Material(name="Iron", density=7.87, composition={"Fe": 1.0}, fraction_type="wo")
-    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    mat = Material(
+        name="Iron", density=7.87, composition={"Fe": 1.0}, fraction_type="wo"
+    )
+    box_vol = (
+        +XPlane(-1) & -XPlane(1) & +YPlane(-2) & -YPlane(2) & +ZPlane(-3) & -ZPlane(3)
+    )
     cell = Cell(volume=box_vol, material=mat, name="block")
     bbox = BoundingBox(-1.0, 1.0, -2.0, 2.0, -3.0, 3.0)
 
@@ -1352,6 +1819,7 @@ def test_decomposer_generate_mcio_model_without_void_octree(monkeypatch):
     dec._decomposition_solids = [
         SimpleNamespace(
             mcio_cell=cell,
+            bounding_box=bbox,
             _solid_original_bounding_box=bbox,
             name="block",
             structure_in_input_file=["assy", "block"],
@@ -1360,19 +1828,36 @@ def test_decomposer_generate_mcio_model_without_void_octree(monkeypatch):
         )
     ]
 
-    model = dec.model
+    # Explicit include_void=False skips void_octree
+    model, _ = dec._generate_mcio_model(include_void=False)
+    assert void_calls == 0
     assert dec._void_octree is None
     assert len(model.cells) == 1
     assert model.cells[0] is cell
     assert isinstance(model.source, Point)
 
+    # write_gdml also skips void_octree and does not cache a voidless _model
+    out_gdml = tmp_path / "block.gdml"
+    dec.write_gdml(out_gdml)
+    assert out_gdml.exists()
+    assert void_calls == 0
+    assert dec._model is None
+
+    # A2: accessing dec.model still lazily triggers generate_mcio_void_octree
+    with pytest.raises(RuntimeError, match="lazy void_octree triggered"):
+        _ = dec.model
+    assert void_calls == 1
+
 
 def test_decomposer_write_gdml_forwards_volume_bboxes_and_units(tmp_path):
     from types import SimpleNamespace
+
     from mcio.cell import Cell
     from mcio.decompose import Decomposer
 
-    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    mat = Material(
+        name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo"
+    )
     # Non-recognized half-space intersection (infinite along Z and +X unless clipped)
     cyl_halfspace = -CylinderParallelToZAxis(x0=0.0, y0=0.0, radius=1.0) & +XPlane(-0.5)
     tight_bbox = BoundingBox(-0.5, 1.0, -1.0, 1.0, -2.0, 2.0)
@@ -1382,7 +1867,10 @@ def test_decomposer_write_gdml_forwards_volume_bboxes_and_units(tmp_path):
     dec._decomposition_solids = [
         SimpleNamespace(
             mcio_cell=cell,
-            _solid_original_bounding_box=BoundingBox(-500.0, 500.0, -500.0, 500.0, -500.0, 500.0),
+            bounding_box=BoundingBox(-500.0, 500.0, -500.0, 500.0, -500.0, 500.0),
+            _solid_original_bounding_box=BoundingBox(
+                -500.0, 500.0, -500.0, 500.0, -500.0, 500.0
+            ),
             name="rod_cut",
             structure_in_input_file=["rod_cut"],
             _volume_original_solid=10.0,
@@ -1412,12 +1900,15 @@ def test_decomposer_write_gdml_forwards_volume_bboxes_and_units(tmp_path):
     assert float(tube.attrib["z"]) < 200.0
 
     # Also guard when split_solids is None
-    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-1) & -YPlane(1) & +ZPlane(-1) & -ZPlane(1)
+    box_vol = (
+        +XPlane(-1) & -XPlane(1) & +YPlane(-1) & -YPlane(1) & +ZPlane(-1) & -ZPlane(1)
+    )
     cell2 = Cell(volume=box_vol, material=mat, name="cube")
     dec2 = Decomposer()
     dec2._decomposition_solids = [
         SimpleNamespace(
             mcio_cell=cell2,
+            bounding_box=BoundingBox(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
             _solid_original_bounding_box=BoundingBox(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
             name="cube",
             structure_in_input_file=["cube"],
@@ -1439,9 +1930,12 @@ def test_decomposer_write_gdml_forwards_volume_bboxes_and_units(tmp_path):
 
 def test_decomposer_write_gdml_multi_split_solid_volume_bboxes(tmp_path):
     from types import SimpleNamespace
+
     from mcio.decompose import Decomposer
 
-    mat = Material(name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo")
+    mat = Material(
+        name="Lead", density=11.34, composition={"Pb": 1.0}, fraction_type="wo"
+    )
 
     # Two non-recognized half-space split solids with distinct tight bounding boxes
     ss0_vol = -CylinderParallelToZAxis(x0=0.0, y0=0.0, radius=1.0) & +XPlane(-0.5)
@@ -1455,6 +1949,7 @@ def test_decomposer_write_gdml_multi_split_solid_volume_bboxes(tmp_path):
     class _LazyCellDS:
         def __init__(self) -> None:
             self._cell: Cell | None = None
+            self.bounding_box = wide_bbox
             self._solid_original_bounding_box = wide_bbox
             self.name = "multi_split"
             self.structure_in_input_file = ["multi_split"]
@@ -1505,7 +2000,9 @@ def test_material_gdml_atoms_per_barn_cm_conversion_and_errors():
     from mcio.data import RELATIVE_ATOMIC_MASS
 
     avogadro_barn_cm = 0.602214076
-    box_vol = +XPlane(-1) & -XPlane(1) & +YPlane(-1) & -YPlane(1) & +ZPlane(-1) & -ZPlane(1)
+    box_vol = (
+        +XPlane(-1) & -XPlane(1) & +YPlane(-1) & -YPlane(1) & +ZPlane(-1) & -ZPlane(1)
+    )
 
     # Pure C12 (ao and wo) at 0.1 atoms/barn-cm
     n_c12 = 0.1
@@ -1523,9 +2020,13 @@ def test_material_gdml_atoms_per_barn_cm_conversion_and_errors():
         assert float(d_tag.attrib["value"]) == pytest.approx(expected_c12, rel=1e-9)
 
         model_root = ET.fromstring(
-            model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=m_c12, name="c12")]))
+            model_to_gdml_string(
+                Model(cells=[Cell(volume=box_vol, material=m_c12, name="c12")])
+            )
         )
-        d_model = model_root.find(f"./materials/material[@name='Graphite_{frac_type}']/D")
+        d_model = model_root.find(
+            f"./materials/material[@name='Graphite_{frac_type}']/D"
+        )
         assert d_model is not None and d_model.attrib["unit"] == "g/cm3"
         assert float(d_model.attrib["value"]) == pytest.approx(expected_c12, rel=1e-9)
 
@@ -1557,7 +2058,9 @@ def test_material_gdml_atoms_per_barn_cm_conversion_and_errors():
         assert float(d_tag.attrib["value"]) == pytest.approx(expected_h2o, rel=1e-9)
 
         model_root = ET.fromstring(
-            model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=mat, name="water")]))
+            model_to_gdml_string(
+                Model(cells=[Cell(volume=box_vol, material=mat, name="water")])
+            )
         )
         d_model = model_root.find(f"./materials/material[@name='{mat.name}']/D")
         assert d_model is not None and d_model.attrib["unit"] == "g/cm3"
@@ -1575,10 +2078,14 @@ def test_material_gdml_atoms_per_barn_cm_conversion_and_errors():
         with pytest.raises(ValueError, match="atoms/barn-cm"):
             _ = m_empty.gdml_xml_tag
         with pytest.raises(ValueError, match="atoms/barn-cm"):
-            model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=m_empty, name="bad")]))
+            model_to_gdml_string(
+                Model(cells=[Cell(volume=box_vol, material=m_empty, name="bad")])
+            )
 
     # g/cc passes through directly; mutated unsupported density_unit raises ValueError
-    m_gcc = Material(name="LeadGCC", density=11.34, composition={"Pb": 1.0}, density_unit="g/cc")
+    m_gcc = Material(
+        name="LeadGCC", density=11.34, composition={"Pb": 1.0}, density_unit="g/cc"
+    )
     d_gcc = ET.fromstring(m_gcc.gdml_xml_tag.as_string).find("D")
     assert d_gcc is not None and d_gcc.attrib["unit"] == "g/cm3"
     assert float(d_gcc.attrib["value"]) == pytest.approx(11.34)
@@ -1587,7 +2094,9 @@ def test_material_gdml_atoms_per_barn_cm_conversion_and_errors():
     with pytest.raises(ValueError, match="Unsupported density_unit"):
         _ = m_gcc.gdml_xml_tag
     with pytest.raises(ValueError, match="Unsupported density_unit"):
-        model_to_gdml_string(Model(cells=[Cell(volume=box_vol, material=m_gcc, name="bad_unit")]))
+        model_to_gdml_string(
+            Model(cells=[Cell(volume=box_vol, material=m_gcc, name="bad_unit")])
+        )
 
 
 def test_gdml_exporter_rejects_nonfinite_scale_and_world_margin():
@@ -1607,8 +2116,91 @@ def test_gdml_exporter_rejects_nonfinite_scale_and_world_margin():
 
 def test_recognize_and_primitive_type_annotation_includes_half_volume():
     from typing import get_type_hints
+
     from mcio.volume import HalfVolume
 
     hints = get_type_hints(recognize_and_primitive)
     assert hints["and_vol"] == (And | Volume | HalfVolume)
 
+
+def test_large_solid_hole_and_plane_cut_extend_past_default_clip_bbox():
+    """A1: subtractions and plane cuts must size from bounded inclusions, not only default clip."""
+    big_box = RectangularParallelepiped(
+        -3000.0, 3000.0, -3000.0, 3000.0, -3000.0, 3000.0
+    )
+    hole = CylinderOnZAxis(radius=10.0)
+    oblique = Plane(a=1.0, b=1.0, c=0.0, d=0.0)
+
+    cell = Cell(
+        volume=Volume(-big_box & +hole & -oblique),
+        name="big_cut_block",
+    )
+    root = ET.fromstring(model_to_gdml_string(Model(cells=[cell])))
+
+    # Subtracted tube must extend past the 6000 cm box height
+    tubes = root.findall("./solids/tube")
+    assert len(tubes) == 1
+    assert float(tubes[0].attrib["z"]) > 6000.0
+
+    # Oblique plane slab must extend past the 6000 cm box diagonal
+    boxes = [b for b in root.findall("./solids/box") if b.attrib["name"] != "world_box"]
+    slab_boxes = [b for b in boxes if float(b.attrib["x"]) > 6000.0]
+    assert len(slab_boxes) >= 1
+
+    # Infinite cylinder inclusion intersected with a large bounded body must also span >= 6000 cm
+    rod_cell = Cell(
+        volume=Volume(-big_box & -hole),
+        name="long_rod",
+    )
+    rod_root = ET.fromstring(model_to_gdml_string(Model(cells=[rod_cell])))
+    rod_tubes = rod_root.findall("./solids/tube")
+    assert len(rod_tubes) == 1
+    assert float(rod_tubes[0].attrib["z"]) > 6000.0
+
+
+def test_trcl_cell_clips_unbounded_halfspaces_in_local_frame():
+    """A3: clip bbox must be transformed into the cell's local frame before emitting."""
+    tr = Transform(lateral=[0.0, 0.0, 5000.0])
+    rod = Cell(
+        volume=Volume(
+            +Plane(a=0.0, b=0.0, c=1.0, d=0.0) & -CylinderOnZAxis(radius=1.0)
+        ),
+        transform=tr,
+        name="shifted_rod",
+    )
+    world_bbox = BoundingBox(-10.0, 10.0, -10.0, 10.0, 4990.0, 5100.0)
+    root = ET.fromstring(model_to_gdml_string(Model(cells=[rod]), bbox=world_bbox))
+
+    pos_by_name = {
+        el.attrib["name"]: np.array(
+            [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+        )
+        for el in root.findall("./define/position")
+    }
+    pv = root.find("./structure/volume[@name='world']/physvol")
+    assert pv is not None
+    pv_pos_ref = pv.find("positionref")
+    assert pv_pos_ref is not None
+    pv_pos = pos_by_name[pv_pos_ref.attrib["ref"]]
+
+    # World placement of the rod centre must be near z=5050 (within [5000, 5100]), not ~10000
+    assert 4980.0 <= pv_pos[2] <= 5120.0
+
+
+def test_reflecting_transform_raises_value_error():
+    """A4: reflecting transforms (det < 0) must raise ValueError rather than silently rotating."""
+    ref_tr = Transform(
+        lateral=[0.0, 0.0, 0.0],
+        rotation_matrix=[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        angle_type="cosine",
+    )
+    with pytest.raises(ValueError, match="Reflecting"):
+        transform_to_rt(ref_tr)
+
+    cell = Cell(
+        volume=Volume(-RectangularParallelepiped(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)),
+        transform=ref_tr,
+        name="reflected_box",
+    )
+    with pytest.raises(ValueError, match="Reflecting"):
+        model_to_gdml_string(Model(cells=[cell]))

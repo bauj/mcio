@@ -8,9 +8,9 @@ from CAD colour or ``_mN_`` structure labels.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import json
 import re
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 try:
@@ -758,8 +758,7 @@ class Material(SerialisableFromDict):
 
         if self.fraction_type == "ao":
             weights = {
-                iso: frac * RELATIVE_ATOMIC_MASS[iso]
-                for iso, frac in isotopes.items()
+                iso: frac * RELATIVE_ATOMIC_MASS[iso] for iso, frac in isotopes.items()
             }
         else:
             weights = dict(isotopes)
@@ -809,6 +808,36 @@ class Material(SerialisableFromDict):
         # 0.602214076 is Avogadro's constant in 10^24 mol^-1
         return float(self.density) * mean_molar_mass / 0.602214076
 
+    def _build_gdml_xml_tag(
+        self,
+        *,
+        name: str | None = None,
+        iso_ref_map: dict[str, str] | None = None,
+        fmt: Callable[[float], str] = str,
+    ) -> XMLTag:
+        """Build a GDML ``<material>`` XML tag with optional name/ref overrides."""
+        material_name = self._gdml_material_name() if name is None else name
+        material_tag = XMLTag("material", attributes={"name": material_name})
+        material_tag.add_child(
+            XMLTag(
+                "D",
+                attributes={
+                    "value": fmt(self._gdml_density_g_cm3()),
+                    "unit": "g/cm3",
+                },
+            )
+        )
+        for isotope, weight_fraction in self._gdml_weight_fractions().items():
+            ref = iso_ref_map[isotope] if iso_ref_map is not None else isotope
+            material_tag.add_child(
+                XMLTag(
+                    "fraction",
+                    attributes={"n": fmt(weight_fraction), "ref": ref},
+                )
+            )
+
+        return material_tag
+
     @property
     def gdml_xml_tag(self) -> XMLTag:
         """GDML ``material`` XML tag with density and isotopic weight fractions.
@@ -818,22 +847,7 @@ class Material(SerialisableFromDict):
         XMLTag
             GDML ``material`` tag containing ``D`` and ``fraction`` children.
         """
-        material_tag = XMLTag("material", attributes={"name": self._gdml_material_name()})
-        material_tag.add_child(
-            XMLTag(
-                "D",
-                attributes={"value": str(self._gdml_density_g_cm3()), "unit": "g/cm3"},
-            )
-        )
-        for isotope, weight_fraction in self._gdml_weight_fractions().items():
-            material_tag.add_child(
-                XMLTag(
-                    "fraction",
-                    attributes={"n": str(weight_fraction), "ref": isotope},
-                )
-            )
-
-        return material_tag
+        return self._build_gdml_xml_tag()
 
     @property
     def serpent2_card(self) -> None:
@@ -934,32 +948,54 @@ class Materials:
 
         return elements
 
-    @property
-    def gdml_xml_tag(self) -> XMLTag:
-        """GDML ``materials`` XML tag with deduplicated isotopes, elements and materials.
+    def build_gdml_xml_tag(
+        self,
+        *,
+        alloc_name: Callable[[str], str] | None = None,
+        include_vacuum: bool = False,
+        fmt: Callable[[float], str] = str,
+    ) -> tuple[XMLTag, dict[int, str], dict[str, str]]:
+        """Build the GDML ``<materials>`` tag with optional ID allocation and Vacuum.
+
+        Parameters
+        ----------
+        alloc_name : Callable[[str], str] | None, optional
+            Optional global ``xs:ID`` allocator/sanitizer for isotope, element,
+            and material names, by default None.
+        include_vacuum : bool, optional
+            Whether to prepend a ``Vacuum`` material definition, by default False.
+        fmt : Callable[[float], str], optional
+            Numeric formatter for atomic mass, density, and fractions, by default ``str``.
 
         Returns
         -------
-        XMLTag
-            Materials tag containing deduplicated ``isotope`` definitions,
-            one-isotope ``element`` wrappers (for Geant4/ROOT compatibility),
-            and ``material`` definitions.
+        tuple[XMLTag, dict[int, str], dict[str, str]]
+            ``(materials_tag, mat_name_by_id, mat_name_by_hash)``.
         """
         materials_tag = XMLTag("materials")
-        seen_isotopes: set[str] = set()
-        seen_material_names: set[str] = set()
+        iso_to_elem: dict[str, str] = {}
+        isotope_tags: list[XMLTag] = []
         element_tags: list[XMLTag] = []
         material_tags: list[XMLTag] = []
+        mat_name_by_id: dict[int, str] = {}
+        mat_name_by_hash: dict[str, str] = {}
+        seen_material_names: set[str] = set()
 
-        for material in self._iter_materials():
+        materials = list(self._iter_materials())
+        for material in materials:
             for isotope in material._combine_isotopes():
-                if isotope in seen_isotopes:
+                if isotope in iso_to_elem:
                     continue
-                seen_isotopes.add(isotope)
                 element_of_isotope = ELEMENT_FROM_ISOTOPE[isotope]
                 mass_number = int(isotope[len(element_of_isotope) :])
-                rel_atomic_mass = str(RELATIVE_ATOMIC_MASS[isotope])
-                isotope_id = f"{isotope}_iso"
+                rel_atomic_mass = fmt(RELATIVE_ATOMIC_MASS[isotope])
+                isotope_id = (
+                    alloc_name(f"{isotope}_iso")
+                    if alloc_name is not None
+                    else f"{isotope}_iso"
+                )
+                elem_id = alloc_name(isotope) if alloc_name is not None else isotope
+                iso_to_elem[isotope] = elem_id
 
                 isotope_tag = XMLTag(
                     "isotope",
@@ -972,22 +1008,61 @@ class Materials:
                 isotope_tag.add_child(
                     XMLTag("atom", attributes={"type": "A", "value": rel_atomic_mass})
                 )
-                materials_tag.add_child(isotope_tag)
+                isotope_tags.append(isotope_tag)
 
-                element_tag = XMLTag("element", attributes={"name": isotope})
+                element_tag = XMLTag("element", attributes={"name": elem_id})
                 element_tag.add_child(
-                    XMLTag("fraction", attributes={"n": "1.0", "ref": isotope_id})
+                    XMLTag("fraction", attributes={"n": fmt(1.0), "ref": isotope_id})
                 )
                 element_tags.append(element_tag)
 
-            mat_name = material._gdml_material_name()
-            if mat_name not in seen_material_names:
-                seen_material_names.add(mat_name)
-                material_tags.append(material.gdml_xml_tag)
+        if include_vacuum:
+            vacuum_tag = XMLTag("material", attributes={"name": "Vacuum", "Z": "1"})
+            vacuum_tag.add_child(
+                XMLTag("D", attributes={"value": "1e-25", "unit": "g/cm3"})
+            )
+            vacuum_tag.add_child(XMLTag("atom", attributes={"value": "1.008"}))
+            material_tags.append(vacuum_tag)
 
+        for material in materials:
+            raw_name = material._gdml_material_name()
+            if alloc_name is not None:
+                mat_name = alloc_name(raw_name)
+            else:
+                if raw_name in seen_material_names:
+                    continue
+                seen_material_names.add(raw_name)
+                mat_name = raw_name
+
+            mat_name_by_id[id(material)] = mat_name
+            mat_name_by_hash[material.__hash_string__()] = mat_name
+            material_tags.append(
+                material._build_gdml_xml_tag(
+                    name=mat_name,
+                    iso_ref_map=iso_to_elem,
+                    fmt=fmt,
+                )
+            )
+
+        for isotope_tag in isotope_tags:
+            materials_tag.add_child(isotope_tag)
         for element_tag in element_tags:
             materials_tag.add_child(element_tag)
         for material_tag in material_tags:
             materials_tag.add_child(material_tag)
 
+        return materials_tag, mat_name_by_id, mat_name_by_hash
+
+    @property
+    def gdml_xml_tag(self) -> XMLTag:
+        """GDML ``materials`` XML tag with deduplicated isotopes, elements and materials.
+
+        Returns
+        -------
+        XMLTag
+            Materials tag containing deduplicated ``isotope`` definitions,
+            one-isotope ``element`` wrappers (for Geant4/ROOT compatibility),
+            and ``material`` definitions.
+        """
+        materials_tag, _, _ = self.build_gdml_xml_tag()
         return materials_tag
