@@ -166,11 +166,16 @@ _TORUS_MAP: dict[type[Surface], int] = {
 }
 
 
-def _ensure_so3(matrix: np.ndarray) -> np.ndarray:
-    """Return a copy of an orthonormal 3x3 matrix with determinant +1."""
-    out = np.array(matrix, dtype=float, copy=True)
+def ensure_so3(matrix: np.ndarray) -> np.ndarray:
+    """Return a right-handed orthonormal 3x3 matrix from nearly orthonormal columns."""
+    mat = np.array(matrix, dtype=float, copy=True)
+    if np.linalg.det(mat) < 0.0:
+        mat[:, 2] *= -1.0
+    u, _, vt = np.linalg.svd(mat)
+    out = u @ vt
     if np.linalg.det(out) < 0.0:
-        out[:, 2] *= -1.0
+        u[:, -1] *= -1.0
+        out = u @ vt
     return out
 
 
@@ -181,10 +186,28 @@ def _unit_axis(index: int) -> np.ndarray:
     return vec
 
 
-def _normalize(vec: np.ndarray) -> np.ndarray:
+def normalize(vec: np.ndarray) -> np.ndarray:
     """Return unit-length copy of ``vec``."""
     norm = float(np.linalg.norm(vec))
     return vec / norm
+
+
+def axes_parallel(a: np.ndarray, b: np.ndarray, tol: float) -> bool:
+    """Return True if unit vectors ``a`` and ``b`` are parallel up to sign."""
+    return float(np.linalg.norm(np.cross(a, b))) <= tol
+
+
+def point_line_dist(point: np.ndarray, origin: np.ndarray, axis: np.ndarray) -> float:
+    """Perpendicular Euclidean distance from ``point`` to line ``(origin, axis)``."""
+    diff = point - origin
+    perp = diff - float(diff @ axis) * axis
+    return float(np.linalg.norm(perp))
+
+
+_ensure_so3 = ensure_so3
+_normalize = normalize
+_axes_parallel = axes_parallel
+_point_line_dist = point_line_dist
 
 
 def transform_to_rt(transform: Transform) -> tuple[np.ndarray, np.ndarray]:
@@ -202,9 +225,9 @@ def transform_to_rt(transform: Transform) -> tuple[np.ndarray, np.ndarray]:
     u, _, vt = np.linalg.svd(rotation)
     rotation = u @ vt
     if np.linalg.det(rotation) < 0.0:
-        # Flip the last singular vector to keep the frame right-handed (det == +1).
-        u[:, -1] *= -1.0
-        rotation = u @ vt
+        raise ValueError(
+            "Reflecting transforms (det(R) < 0) are not supported by GDML export."
+        )
 
     lateral = np.array(transform.lateral, dtype=float)
     if transform.displacement_vector_at_origin:
@@ -222,7 +245,9 @@ def _apply_rt(canon: CanonSurface, R: np.ndarray, t: np.ndarray) -> CanonSurface
         d_world = float(canon.d + n_world @ t)
         return CanonPlane(normal=n_world, d=d_world)
     if isinstance(canon, CanonSphere):
-        return CanonSphere(center=R @ canon.center + t, radius=canon.radius, inside=canon.inside)
+        return CanonSphere(
+            center=R @ canon.center + t, radius=canon.radius, inside=canon.inside
+        )
     if isinstance(canon, CanonCylinder):
         return CanonCylinder(
             origin=R @ canon.origin + t,
@@ -264,7 +289,9 @@ def _apply_rt(canon: CanonSurface, R: np.ndarray, t: np.ndarray) -> CanonSurface
     raise TypeError(f"Unsupported canonical surface type: {type(canon).__name__}")
 
 
-def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> CanonSurface:
+def _general_quadratic_to_canonical(
+    s: GeneralQuadratic, direction: str
+) -> CanonSurface:
     """Convert a :class:`GeneralQuadratic` half-space into a canonical descriptor."""
     quadratic = np.array(
         [
@@ -280,7 +307,9 @@ def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> Cano
     eigenvalues, eigenvectors = np.linalg.eigh(quadratic)
     scale = float(np.abs(eigenvalues).max())
     if scale < 1e-12:
-        raise ValueError("general quadratic has zero quadratic part, which is not supported")
+        raise ValueError(
+            "general quadratic has zero quadratic part, which is not supported"
+        )
 
     zero = np.abs(eigenvalues) < 1e-5 * scale
     eigenvalues = np.where(zero, 0.0, eigenvalues)
@@ -289,12 +318,14 @@ def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> Cano
     centre = -np.linalg.pinv(quadratic) @ linear_half
     reduced_constant = constant + float(linear_half @ centre)
 
-    if zero.sum() == 1 and abs(float(linear_half @ eigenvectors[:, zero][:, 0])) > 1e-5 * max(
-        1.0, float(np.abs(linear_half).max())
-    ):
+    if zero.sum() == 1 and abs(
+        float(linear_half @ eigenvectors[:, zero][:, 0])
+    ) > 1e-5 * max(1.0, float(np.abs(linear_half).max())):
         raise ValueError("general quadratic is a paraboloid, which is not supported")
     if zero.sum() > 1:
-        raise ValueError("general quadratic with more than one zero eigenvalue is not supported")
+        raise ValueError(
+            "general quadratic with more than one zero eigenvalue is not supported"
+        )
 
     positive = eigenvalues > 0
 
@@ -302,7 +333,9 @@ def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> Cano
         axis_index = int(np.argmax(zero))
         others = [i for i in range(3) if i != axis_index]
         if positive[others[0]] != positive[others[1]]:
-            raise ValueError("general quadratic is a hyperbolic cylinder, which is not supported")
+            raise ValueError(
+                "general quadratic is a hyperbolic cylinder, which is not supported"
+            )
         sign = 1.0 if positive[others[0]] else -1.0
         if reduced_constant * sign >= 0.0:
             raise ValueError("general quadratic cylinder has no real surface")
@@ -318,7 +351,11 @@ def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> Cano
             )
         axes = _ensure_so3(
             np.column_stack(
-                [eigenvectors[:, others[0]], eigenvectors[:, others[1]], eigenvectors[:, axis_index]]
+                [
+                    eigenvectors[:, others[0]],
+                    eigenvectors[:, others[1]],
+                    eigenvectors[:, axis_index],
+                ]
             )
         )
         return CanonEllipticCylinder(
@@ -347,7 +384,9 @@ def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> Cano
     tan_1 = math.sqrt(abs(eigenvalues[odd]) / abs(eigenvalues[others[0]]))
     tan_2 = math.sqrt(abs(eigenvalues[odd]) / abs(eigenvalues[others[1]]))
     if abs(tan_1 - tan_2) > 1e-5 * max(tan_1, tan_2):
-        raise ValueError("general quadratic is an elliptic cone, which is not supported")
+        raise ValueError(
+            "general quadratic is an elliptic cone, which is not supported"
+        )
     inside_is_negative = bool(positive[others[0]])
     inside = (direction == "-") if inside_is_negative else (direction == "+")
     return CanonCone(
@@ -362,7 +401,9 @@ def _general_quadratic_to_canonical(s: GeneralQuadratic, direction: str) -> Cano
 def _local_surface_to_canonical(s: Surface, direction: str) -> CanonSurface:
     """Convert an untransformed MCIO :class:`Surface` + direction to local canonical form."""
     if isinstance(s, Macrobody):
-        raise ValueError(f"Macrobody {type(s).__name__} must be expanded before canonicalizing")
+        raise TypeError(
+            f"Macrobody {type(s).__name__} must be expanded before canonicalizing"
+        )
 
     stype = type(s)
     inside = direction == "-"
@@ -371,16 +412,26 @@ def _local_surface_to_canonical(s: Surface, direction: str) -> CanonSurface:
         normal = np.array([s.a, s.b, s.c], dtype=float)
         norm = float(np.linalg.norm(normal))
         if norm < 1e-12:
-            raise ValueError("Invalid plane equation: coefficients A, B, and C cannot all be zero.")
+            raise ValueError(
+                "Invalid plane equation: coefficients A, B, and C cannot all be zero."
+            )
         n_unit = normal / norm
         d_unit = float(s.d) / norm
-        return CanonPlane(normal=n_unit, d=d_unit) if inside else CanonPlane(normal=-n_unit, d=-d_unit)
+        return (
+            CanonPlane(normal=n_unit, d=d_unit)
+            if inside
+            else CanonPlane(normal=-n_unit, d=-d_unit)
+        )
 
     if stype in _AXIS_PLANE_MAP:
         axis_idx, attr = _AXIS_PLANE_MAP[stype]
         coord = float(getattr(s, attr))
         normal = _unit_axis(axis_idx)
-        return CanonPlane(normal=normal, d=coord) if inside else CanonPlane(normal=-normal, d=-coord)
+        return (
+            CanonPlane(normal=normal, d=coord)
+            if inside
+            else CanonPlane(normal=-normal, d=-coord)
+        )
 
     if isinstance(s, Sphere):
         return CanonSphere(
@@ -432,10 +483,14 @@ def _local_surface_to_canonical(s: Surface, direction: str) -> CanonSurface:
         r_major = float(s.a)
         b_val, c_val = float(s.b), float(s.c)
         if abs(b_val - c_val) > 1e-6 * max(1.0, abs(b_val), abs(c_val)):
-            raise ValueError(f"Non-circular elliptical torus (b={b_val}, c={c_val}) is not supported")
+            raise ValueError(
+                f"Non-circular elliptical torus (b={b_val}, c={c_val}) is not supported"
+            )
         r_minor = 0.5 * (b_val + c_val)
         if r_major <= 0.0 or r_minor <= 0.0 or r_minor >= r_major:
-            raise ValueError(f"degenerate torus (r_major={r_major}, r_minor={r_minor}) is not supported")
+            raise ValueError(
+                f"degenerate torus (r_major={r_major}, r_minor={r_minor}) is not supported"
+            )
         return CanonTorus(
             center=np.array([s.x0, s.y0, s.z0], dtype=float),
             axis=_unit_axis(axis_idx),
@@ -462,25 +517,15 @@ def half_volume_to_canonical(hv: HalfVolume) -> CanonSurface:
     return canon
 
 
-def _axes_parallel(a: np.ndarray, b: np.ndarray, tol: float) -> bool:
-    """Return True if unit vectors ``a`` and ``b`` are parallel up to sign."""
-    return float(np.linalg.norm(np.cross(a, b))) <= tol
-
-
-def _point_line_dist(p: np.ndarray, origin: np.ndarray, axis: np.ndarray) -> float:
-    """Perpendicular Euclidean distance from point ``p`` to line ``(origin, axis)``."""
-    diff = p - origin
-    perp = diff - float(diff @ axis) * axis
-    return float(np.linalg.norm(perp))
-
-
 def _canonical_equal(a: CanonSurface, b: CanonSurface, tol: float) -> bool:
     """Check whether two canonical descriptors represent the same half-space within ``tol``."""
     if type(a) is not type(b):
         return False
 
     if isinstance(a, CanonPlane) and isinstance(b, CanonPlane):
-        return float(np.linalg.norm(a.normal - b.normal)) <= tol and abs(a.d - b.d) <= tol
+        return (
+            float(np.linalg.norm(a.normal - b.normal)) <= tol and abs(a.d - b.d) <= tol
+        )
 
     if isinstance(a, CanonSphere) and isinstance(b, CanonSphere):
         return (
@@ -543,7 +588,9 @@ def _canonical_equal(a: CanonSurface, b: CanonSurface, tol: float) -> bool:
     return False
 
 
-def deduplicate_canonical(surfaces: list[CanonSurface], tol: float = 1e-6) -> list[CanonSurface]:
+def deduplicate_canonical(
+    surfaces: list[CanonSurface], tol: float = 1e-6
+) -> list[CanonSurface]:
     """Remove duplicate canonical half-spaces within ``tol``, preserving first-seen order."""
     unique: list[CanonSurface] = []
     for surf in surfaces:

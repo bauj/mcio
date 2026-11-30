@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .data import ATOMIC_NUMBER, ELEMENT_FROM_ISOTOPE, RELATIVE_ATOMIC_MASS
 from .gdml_canonical import (
     CanonCone,
     CanonCylinder,
@@ -29,12 +28,16 @@ from .gdml_canonical import (
     half_volume_to_canonical,
     transform_to_rt,
 )
+from .gdml_canonical import (
+    ensure_so3 as _ensure_so3,
+)
+from .gdml_canonical import (
+    normalize as _normalize,
+)
 from .gdml_primitives import (
     RecognizedPrimitive,
     _bbox_from_bounds,
     _box_bbox,
-    _ensure_so3,
-    _normalize,
     _orthonormal_basis_from_z,
     _torus_bbox,
     _tube_cone_bbox,
@@ -43,6 +46,7 @@ from .gdml_primitives import (
 )
 from .geometric import BoundingBox
 from .macrobody import Macrobody
+from .material import Materials
 from .utils import check_folder_exists_for_file_path
 from .volume import And, HalfVolume, Or, Volume
 from .xml import XMLTag
@@ -191,7 +195,9 @@ def _transform_bbox(bbox: BoundingBox, R: np.ndarray, t: np.ndarray) -> Bounding
     return _bbox_from_bounds(new_center - new_half, new_center + new_half)
 
 
-def _ellipsoid_bbox(center: np.ndarray, R: np.ndarray, radii: np.ndarray) -> BoundingBox:
+def _ellipsoid_bbox(
+    center: np.ndarray, R: np.ndarray, radii: np.ndarray
+) -> BoundingBox:
     """Exact world-space AABB of an oriented ellipsoid."""
     half = np.sqrt(np.sum((R * radii) ** 2, axis=1))
     return _bbox_from_bounds(center - half, center + half)
@@ -205,7 +211,9 @@ def _eltube_bbox(
     half_len: float,
 ) -> BoundingBox:
     """Exact world-space AABB of an oriented finite elliptic cylinder."""
-    half = np.sqrt((R[:, 0] * rx) ** 2 + (R[:, 1] * ry) ** 2) + np.abs(R[:, 2]) * half_len
+    half = (
+        np.sqrt((R[:, 0] * rx) ** 2 + (R[:, 1] * ry) ** 2) + np.abs(R[:, 2]) * half_len
+    )
     return _bbox_from_bounds(center - half, center + half)
 
 
@@ -504,7 +512,9 @@ class GDMLExporter:
                 f"Cone half-angle must lie in (0, pi/2), got {canon.half_angle_rad}"
             )
         axis = _normalize(canon.axis)
-        reach = max(1.01 * (float(np.linalg.norm(c_box - canon.apex)) + half_diag), 1e-3)
+        reach = max(
+            1.01 * (float(np.linalg.norm(c_box - canon.apex)) + half_diag), 1e-3
+        )
         r_end = reach * math.tan(canon.half_angle_rad)
         signs = [float(canon.sheet)] if canon.sheet is not None else [1.0, -1.0]
         nappes: list[PlacedSolid] = []
@@ -601,7 +611,9 @@ class GDMLExporter:
 
         if isinstance(canon, CanonCylinder):
             if canon.radius <= 0.0:
-                raise ValueError(f"Cylinder radius must be positive, got {canon.radius}")
+                raise ValueError(
+                    f"Cylinder radius must be positive, got {canon.radius}"
+                )
             ez = _normalize(canon.axis)
             center = canon.origin + float((c_box - canon.origin) @ ez) * ez
             reach = max(1.01 * half_diag, 1e-3)
@@ -752,41 +764,84 @@ class GDMLExporter:
 
         unique_canon = deduplicate_canonical(canon_surfaces, tol=_CANON_DEDUP_TOL)
 
-        curved_inclusions: list[PlacedSolid] = []
-        plane_inclusions: list[PlacedSolid] = []
-        other_inclusions: list[PlacedSolid] = []
-        subtractions: list[PlacedSolid] = []
-
+        bounded_canon_inclusions: list[CanonSurface] = []
+        unbounded_canon_inclusions: list[CanonSurface] = []
+        canon_planes: list[CanonPlane] = []
+        canon_subtractions: list[CanonSurface] = []
         for canon in unique_canon:
-            placed = self._emit_canonical_primitive(canon, padded, name_hint)
             if isinstance(canon, CanonPlane):
-                plane_inclusions.append(placed)
+                canon_planes.append(canon)
             elif canon.inside:
-                curved_inclusions.append(placed)
+                if isinstance(canon, (CanonSphere, CanonTorus, CanonEllipsoid)):
+                    bounded_canon_inclusions.append(canon)
+                else:
+                    unbounded_canon_inclusions.append(canon)
             else:
-                subtractions.append(placed)
+                canon_subtractions.append(canon)
+
+        bounded_inclusions: list[PlacedSolid] = []
+        other_inclusions: list[PlacedSolid] = []
+        macrobody_subtractions: list[PlacedSolid] = []
 
         for mhv in macrobody_hvs:
             placed_mb = self._emit_macrobody_interior(
                 mhv.surface, clip_bbox, name_hint, cell_name
             )
             if mhv.direction == "-":
-                curved_inclusions.append(placed_mb)
+                bounded_inclusions.append(placed_mb)
             else:
-                subtractions.append(placed_mb)
+                macrobody_subtractions.append(placed_mb)
 
         for cnode in complex_nodes:
             other_inclusions.append(
                 self._emit_node(cnode, clip_bbox, name_hint, cell_name)
             )
 
-        inclusions = curved_inclusions + other_inclusions + plane_inclusions
-        if inclusions:
-            acc = inclusions[0]
-            for inc in inclusions[1:]:
+        for canon in bounded_canon_inclusions:
+            bounded_inclusions.append(
+                self._emit_canonical_primitive(canon, padded, name_hint)
+            )
+
+        base_inclusions = bounded_inclusions + other_inclusions
+        acc: PlacedSolid | None = None
+        if base_inclusions:
+            acc = base_inclusions[0]
+            for inc in base_inclusions[1:]:
                 acc = self._emit_boolean("intersection", acc, inc, f"{name_hint}_inter")
-        else:
+
+        cut_clip = (
+            _pad_bbox(_bbox_union(clip_bbox, acc.bbox)) if acc is not None else padded
+        )
+
+        for canon in unbounded_canon_inclusions:
+            placed_unbounded = self._emit_canonical_primitive(
+                canon, cut_clip, name_hint
+            )
+            if acc is None:
+                acc = placed_unbounded
+            else:
+                acc = self._emit_boolean(
+                    "intersection", acc, placed_unbounded, f"{name_hint}_inter"
+                )
+
+        for canon_plane in canon_planes:
+            placed_plane = self._emit_canonical_primitive(
+                canon_plane, cut_clip, name_hint
+            )
+            if acc is None:
+                acc = placed_plane
+            else:
+                acc = self._emit_boolean(
+                    "intersection", acc, placed_plane, f"{name_hint}_inter"
+                )
+
+        if acc is None:
             acc = self._emit_clip_box(padded, f"{name_hint}_clip")
+
+        subtractions = [
+            self._emit_canonical_primitive(canon, cut_clip, name_hint)
+            for canon in canon_subtractions
+        ] + macrobody_subtractions
 
         for sub in subtractions:
             acc = self._emit_boolean("subtraction", acc, sub, f"{name_hint}_sub")
@@ -821,10 +876,14 @@ class GDMLExporter:
             prim = recognize_and_primitive(node)
             if prim is not None:
                 return self._emit_recognized_primitive(prim, name_hint)
-            operands = [node] if isinstance(node, HalfVolume) else _flatten_and_operands(node)
+            operands = (
+                [node] if isinstance(node, HalfVolume) else _flatten_and_operands(node)
+            )
             return self._emit_and_fallback(operands, local_clip, name_hint, cell_name)
 
-        raise TypeError(f"Unsupported volume node type {type(node).__name__} in cell {cell_name!r}")
+        raise TypeError(
+            f"Unsupported volume node type {type(node).__name__} in cell {cell_name!r}"
+        )
 
     def _collect_materials(self, kept_cells: list[Cell]) -> list[Material]:
         """Return unique materials from ``model.materials`` and ``kept_cells``."""
@@ -851,82 +910,14 @@ class GDMLExporter:
 
     def _build_materials_tag(self, kept_cells: list[Cell]) -> XMLTag:
         """Build the ``<materials>`` XML section with deduplicated isotopes/elements and Vacuum."""
-        materials_tag = XMLTag("materials")
         materials = self._collect_materials(kept_cells)
-
-        iso_to_elem: dict[str, str] = {}
-        isotope_tags: list[XMLTag] = []
-        element_tags: list[XMLTag] = []
-
-        for mat in materials:
-            for iso in mat._combine_isotopes():
-                if iso in iso_to_elem:
-                    continue
-                element_sym = ELEMENT_FROM_ISOTOPE[iso]
-                mass_num = int(iso[len(element_sym) :])
-                rel_mass = _fmt(RELATIVE_ATOMIC_MASS[iso])
-                iso_id = self._alloc_name(f"{iso}_iso")
-                elem_id = self._alloc_name(iso)
-                iso_to_elem[iso] = elem_id
-
-                iso_tag = XMLTag(
-                    "isotope",
-                    attributes={
-                        "Z": str(ATOMIC_NUMBER[element_sym]),
-                        "N": str(mass_num),
-                        "name": iso_id,
-                    },
-                )
-                iso_tag.add_child(
-                    XMLTag("atom", attributes={"type": "A", "value": rel_mass})
-                )
-                isotope_tags.append(iso_tag)
-
-                elem_tag = XMLTag("element", attributes={"name": elem_id})
-                elem_tag.add_child(
-                    XMLTag("fraction", attributes={"n": "1", "ref": iso_id})
-                )
-                element_tags.append(elem_tag)
-
-        vacuum_tag = XMLTag("material", attributes={"name": "Vacuum", "Z": "1"})
-        vacuum_tag.add_child(XMLTag("D", attributes={"value": "1e-25", "unit": "g/cm3"}))
-        vacuum_tag.add_child(XMLTag("atom", attributes={"value": "1.008"}))
-
-        material_tags: list[XMLTag] = [vacuum_tag]
-        for mat in materials:
-            mat_name = self._alloc_name(mat._gdml_material_name())
-            self._mat_name_by_id[id(mat)] = mat_name
-            self._mat_name_by_hash[mat.__hash_string__()] = mat_name
-
-            mat_tag = XMLTag("material", attributes={"name": mat_name})
-            mat_tag.add_child(
-                XMLTag(
-                    "D",
-                    attributes={
-                        "value": _fmt(mat._gdml_density_g_cm3()),
-                        "unit": "g/cm3",
-                    },
-                )
-            )
-            for iso, weight_frac in mat._gdml_weight_fractions().items():
-                mat_tag.add_child(
-                    XMLTag(
-                        "fraction",
-                        attributes={
-                            "n": _fmt(weight_frac),
-                            "ref": iso_to_elem[iso],
-                        },
-                    )
-                )
-            material_tags.append(mat_tag)
-
-        for tag in isotope_tags:
-            materials_tag.add_child(tag)
-        for tag in element_tags:
-            materials_tag.add_child(tag)
-        for tag in material_tags:
-            materials_tag.add_child(tag)
-
+        materials_tag, self._mat_name_by_id, self._mat_name_by_hash = Materials(
+            materials
+        ).build_gdml_xml_tag(
+            alloc_name=self._alloc_name,
+            include_vacuum=True,
+            fmt=_fmt,
+        )
         return materials_tag
 
     def _resolve_material_ref(self, mat: Material | None) -> str:
@@ -961,9 +952,7 @@ class GDMLExporter:
             wy = 2.0 * (hy_raw + pad_y)
             wz = 2.0 * (hz_raw + pad_z)
 
-        return self._emit_primitive_tag(
-            "box", {"x": wx, "y": wy, "z": wz}, "world_box"
-        )
+        return self._emit_primitive_tag("box", {"x": wx, "y": wy, "z": wz}, "world_box")
 
     def _emit_cell(
         self,
@@ -981,15 +970,20 @@ class GDMLExporter:
             raise ValueError(f"Cell {raw_name!r} has no volume")
 
         vol_name = self._alloc_name(raw_name)
-        placed = self._emit_node(
-            cell.volume, default_clip, f"{vol_name}_solid", raw_name
-        )
+        cell_clip = default_clip
+        cell_rt: tuple[np.ndarray, np.ndarray] | None = None
+        if cell.transform is not None:
+            R_tr, t_tr = transform_to_rt(cell.transform)
+            cell_rt = (R_tr, t_tr)
+            cell_clip = _transform_bbox(default_clip, R_tr.T, -R_tr.T @ t_tr)
+
+        placed = self._emit_node(cell.volume, cell_clip, f"{vol_name}_solid", raw_name)
 
         R_final = placed.rotation
         t_final = placed.translation
         bbox_final = placed.bbox
-        if cell.transform is not None:
-            R_tr, t_tr = transform_to_rt(cell.transform)
+        if cell_rt is not None:
+            R_tr, t_tr = cell_rt
             R_final = R_tr @ placed.rotation
             t_final = R_tr @ placed.translation + t_tr
             bbox_final = _transform_bbox(placed.bbox, R_tr, t_tr)
@@ -1023,7 +1017,8 @@ class GDMLExporter:
         kept_cells = [
             cell
             for cell in cells
-            if not cell.graveyard and (self.include_void_cells or not _is_void_cell(cell))
+            if not cell.graveyard
+            and (self.include_void_cells or not _is_void_cell(cell))
         ]
         materials_tag = self._build_materials_tag(kept_cells)
 
