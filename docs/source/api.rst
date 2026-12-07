@@ -65,6 +65,30 @@ mcio.mcnp
    :undoc-members:
    :show-inheritance:
 
+mcio.gdml
+---------------------
+
+.. automodule:: mcio.gdml
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+mcio.gdml_canonical
+---------------------
+
+.. automodule:: mcio.gdml_canonical
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+mcio.gdml_primitives
+---------------------
+
+.. automodule:: mcio.gdml_primitives
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 mcio.decomposeparams
 ---------------------
 

@@ -4,7 +4,7 @@ MCIO
 MCIO is a Python package for building Monte Carlo radiation transport models. It lets you:
 
 - **Build CSG models in Python**: define surfaces, cells, materials, sources and tallies once, then write
-  them to both MCNP and OpenMC input formats.
+  them to MCNP, OpenMC, and GDML formats.
 - **Convert CAD to CSG**: decompose STEP (AP242) CAD models into CSG cells, with materials assigned by
   colour or label, using multiple cores.
 - **Convert CSG to CAD**: turn CSG volumes back into OCP solids and STEP files for inspection.

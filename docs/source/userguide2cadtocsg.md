@@ -1,7 +1,7 @@
 # CAD-to-CSG decomposition
 
 The MCIO code uses the Open Cascade thin wrapped Python package OCP, and can take a STEP CAD
-file and convert it into a CSG model, which can then be written to an MCNP input deck or OpenMC XML files.
+file and convert it into a CSG model, which can then be written to an MCNP input deck, OpenMC XML files, or a GDML file.
 
 ## Running from the command line
 
@@ -48,6 +48,9 @@ decomposer.model.write_mcnp('model.i')
 
 # save the model to a folder of openmc xml files
 decomposer.model.write_openmc('openmc_model')
+
+# save the model to a GDML file (forwards solid bounding boxes for tight clipping)
+decomposer.write_gdml('model.gdml')
 ```
 
 ### Multiprocess example
@@ -69,9 +72,10 @@ if __name__ == '__main__':
     decomposer = mcio.decompose.Decomposer(step_files, materials_file_path='materials.json')
     decomposer.run(cores=20, debug=False)
 
-    # save the models to mcnp or openmc
+    # save the models to mcnp, openmc, or gdml
     decomposer.model.write_mcnp('model.i')
     decomposer.model.write_openmc('openmc_model')
+    decomposer.write_gdml('model.gdml')
 ```
 
 ### Assigning materials

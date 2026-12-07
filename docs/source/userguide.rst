@@ -7,3 +7,4 @@ User guide
 
     userguide1csg
     userguide2cadtocsg
+    userguide3gdml

@@ -154,6 +154,7 @@ model = Model(cells=[cell_cube, cell_void, cell_graveyard],
 
 model.write_mcnp('example_1_mcnp.i')
 model.write_openmc('example_1_openmc')
+model.write_gdml('example_1.gdml')
 ```
 
 ### CSG-to-CAD
