@@ -593,6 +593,7 @@ class Model:
         scale: float = 1.0,
         world_margin: float = 0.05,
         include_void_cells: bool = False,
+        preserve_hierarchy: bool = True,
     ) -> None:
         """Write the model as a GDML file.
 
@@ -615,6 +616,9 @@ class Model:
             Whether to keep non-graveyard explicit void cells (``material is None``
             with a name starting with ``"void"``); graveyard cells are detected
             only via ``cell.graveyard`` and are always omitted, by default False.
+        preserve_hierarchy : bool, optional
+            Whether to preserve ``cell.structure`` assembly paths as nested GDML
+            ``<assembly>`` elements, by default True.
         """
         write_gdml(
             self,
@@ -625,6 +629,7 @@ class Model:
             scale=scale,
             world_margin=world_margin,
             include_void_cells=include_void_cells,
+            preserve_hierarchy=preserve_hierarchy,
         )
 
     def __and__(self, other_model: Model) -> None:

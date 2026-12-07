@@ -237,6 +237,30 @@ def _is_void_cell(cell: Cell) -> bool:
     )
 
 
+def _structure_parent_path(
+    structure: list[str] | tuple[str, ...] | str | None,
+) -> tuple[str, ...]:
+    """Return the parent assembly path segments for ``cell.structure``, or ``()``."""
+    if not structure:
+        return ()
+    if isinstance(structure, str):
+        raw_segments = structure.split("/")
+    else:
+        raw_segments = [str(seg) for seg in structure]
+    segments = [seg.strip() for seg in raw_segments if seg and seg.strip()]
+    if len(segments) < 2:
+        return ()
+    return tuple(segments[:-1])
+
+
+@dataclass
+class _AssemblyTreeNode:
+    """Mutable trie node used to build nested GDML ``<assembly>`` trees."""
+
+    leaf_pvs: list[XMLTag]
+    children: dict[str, _AssemblyTreeNode]
+
+
 class GDMLExporter:
     """Assemble a GDML document from an MCIO :class:`~mcio.model.Model`.
 
@@ -260,6 +284,9 @@ class GDMLExporter:
     include_void_cells : bool, optional
         Whether to keep non-graveyard cells named ``void*`` with ``material is None``,
         by default False.
+    preserve_hierarchy : bool, optional
+        Whether to group cells by their ``cell.structure`` assembly paths into
+        nested GDML ``<assembly>`` elements, by default True.
     """
 
     def __init__(
@@ -273,6 +300,7 @@ class GDMLExporter:
         scale: float = 1.0,
         world_margin: float = 0.05,
         include_void_cells: bool = False,
+        preserve_hierarchy: bool = True,
     ) -> None:
         if not math.isfinite(scale) or scale <= 0.0:
             raise ValueError(f"scale must be finite and positive, got {scale}")
@@ -291,6 +319,7 @@ class GDMLExporter:
         self.scale = float(scale)
         self.world_margin = float(world_margin)
         self.include_void_cells = include_void_cells
+        self.preserve_hierarchy = preserve_hierarchy
         self._ang_scale = 1.0 if aunit == "deg" else math.pi / 180.0
 
     def _reset_state(self) -> None:
@@ -1003,6 +1032,51 @@ class GDMLExporter:
         self._append_placement_refs(pv_tag, t_final, R_final, passive=True)
         return vol_tag, pv_tag, bbox_final
 
+    def _emit_structure_tree(
+        self,
+        entries: list[tuple[XMLTag, tuple[str, ...]]],
+        structure_tag: XMLTag,
+    ) -> list[XMLTag]:
+        """Group ``(physvol, parent_path)`` entries into bottom-up ``<assembly>`` tags."""
+        root = _AssemblyTreeNode(leaf_pvs=[], children={})
+        for pv_tag, path in entries:
+            node = root
+            for seg in path:
+                child = node.children.get(seg)
+                if child is None:
+                    child = _AssemblyTreeNode(leaf_pvs=[], children={})
+                    node.children[seg] = child
+                node = child
+            node.leaf_pvs.append(pv_tag)
+
+        def _emit_subtree(seg_name: str, node: _AssemblyTreeNode) -> XMLTag | None:
+            child_pvs: list[XMLTag] = []
+            for child_seg, child_node in node.children.items():
+                child_pv = _emit_subtree(child_seg, child_node)
+                if child_pv is not None:
+                    child_pvs.append(child_pv)
+            all_pvs = [*node.leaf_pvs, *child_pvs]
+            if not all_pvs:
+                return None
+
+            asm_name = self._alloc_name(seg_name)
+            asm_tag = XMLTag("assembly", attributes={"name": asm_name})
+            for pv in all_pvs:
+                asm_tag.add_child(pv)
+            structure_tag.add_child(asm_tag)
+
+            pv_name = self._alloc_name(f"{asm_name}_pv")
+            pv_tag = XMLTag("physvol", attributes={"name": pv_name})
+            pv_tag.add_child(XMLTag("volumeref", attributes={"ref": asm_name}))
+            return pv_tag
+
+        top_pvs: list[XMLTag] = list(root.leaf_pvs)
+        for seg_name, child_node in root.children.items():
+            child_pv = _emit_subtree(seg_name, child_node)
+            if child_pv is not None:
+                top_pvs.append(child_pv)
+        return top_pvs
+
     def to_string(self) -> str:
         """Serialize the MCIO model to a GDML XML string."""
         self._reset_state()
@@ -1024,15 +1098,21 @@ class GDMLExporter:
 
         default_clip = self.bbox if self.bbox is not None else _DEFAULT_CLIP_BBOX
         structure_tag = XMLTag("structure")
-        physvol_tags: list[XMLTag] = []
+        root_entries: list[tuple[XMLTag, tuple[str, ...]]] = []
         placed_bboxes: list[BoundingBox] = []
 
         for idx, cell in enumerate(kept_cells, start=1):
             vol_tag, pv_tag, bbox_final = self._emit_cell(cell, idx, default_clip)
             structure_tag.add_child(vol_tag)
-            physvol_tags.append(pv_tag)
+            parent_path = (
+                _structure_parent_path(cell.structure)
+                if self.preserve_hierarchy
+                else ()
+            )
+            root_entries.append((pv_tag, parent_path))
             placed_bboxes.append(bbox_final)
 
+        top_pvs = self._emit_structure_tree(root_entries, structure_tag)
         world_solid_name = self._build_world_box(placed_bboxes)
 
         world_vol_tag = XMLTag("volume", attributes={"name": "world"})
@@ -1040,7 +1120,7 @@ class GDMLExporter:
         world_vol_tag.add_child(
             XMLTag("solidref", attributes={"ref": world_solid_name})
         )
-        for pv_tag in physvol_tags:
+        for pv_tag in top_pvs:
             world_vol_tag.add_child(pv_tag)
         structure_tag.add_child(world_vol_tag)
 

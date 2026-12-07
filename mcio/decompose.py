@@ -790,6 +790,7 @@ class Decomposer:
         scale: float = 1.0,
         world_margin: float = 0.05,
         include_void_cells: bool = False,
+        preserve_hierarchy: bool = True,
     ) -> None:
         """Write the decomposed model as a GDML file.
 
@@ -822,6 +823,9 @@ class Decomposer:
             default 0.05.
         include_void_cells : bool, optional
             Whether to keep non-graveyard void cells, by default False.
+        preserve_hierarchy : bool, optional
+            Whether to preserve STEP ``cell.structure`` assembly paths as
+            nested GDML ``<assembly>`` elements, by default True.
         """
         if (
             self._model is not None
@@ -860,6 +864,7 @@ class Decomposer:
             scale=scale,
             world_margin=world_margin,
             include_void_cells=include_void_cells,
+            preserve_hierarchy=preserve_hierarchy,
         )
 
     def tallies_from_json(self, input_path: str | pathlib.Path | os.PathLike) -> None:

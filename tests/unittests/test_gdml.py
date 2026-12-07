@@ -1354,17 +1354,31 @@ def _assert_valid_gdml_structure_and_ids(root: ET.Element) -> None:
                 assert posref.attrib["ref"] in pos_names
             if rotref is not None:
                 assert rotref.attrib["ref"] in rot_names
-    for vol in root.findall("./structure/volume"):
-        assert vol.find("materialref").attrib["ref"] in mat_names
-        assert vol.find("solidref").attrib["ref"] in solid_names
-        for pv in vol.findall("physvol"):
-            assert pv.find("volumeref").attrib["ref"] in vol_names
+
+    defined_so_far: set[str] = set()
+    for node in root.findall("./structure/*"):
+        assert node.tag in ("volume", "assembly")
+        if node.tag == "volume":
+            assert node.find("materialref").attrib["ref"] in mat_names
+            assert node.find("solidref").attrib["ref"] in solid_names
+        else:
+            assert node.find("materialref") is None
+            assert node.find("solidref") is None
+            assert len(node.findall("physvol")) > 0
+        sibling_pv_names: set[str] = set()
+        for pv in node.findall("physvol"):
+            pv_name = pv.attrib.get("name")
+            if pv_name is not None:
+                assert pv_name not in sibling_pv_names
+                sibling_pv_names.add(pv_name)
+            assert pv.find("volumeref").attrib["ref"] in defined_so_far
             posref = pv.find("positionref")
             rotref = pv.find("rotationref")
             if posref is not None:
                 assert posref.attrib["ref"] in pos_names
             if rotref is not None:
                 assert rotref.attrib["ref"] in rot_names
+        defined_so_far.add(node.attrib["name"])
 
     world_ref = root.find("./setup/world").attrib["ref"]
     assert world_ref in vol_names
@@ -2204,3 +2218,118 @@ def test_reflecting_transform_raises_value_error():
     )
     with pytest.raises(ValueError, match="Reflecting"):
         model_to_gdml_string(Model(cells=[cell]))
+
+
+def test_gdml_structure_assembly_hierarchy():
+    c1 = Cell(
+        volume=-Sphere(0, 0, 0, 1.0),
+        name="part1",
+        structure=["Root", "SubA", "part1"],
+    )
+    c2 = Cell(
+        volume=-Sphere(5, 0, 0, 1.0),
+        name="part2",
+        structure="Root/SubA/part2",
+    )
+    c3 = Cell(
+        volume=-Sphere(10, 0, 0, 1.0),
+        name="part3",
+        structure="Root/SubB/part3",
+    )
+    c4 = Cell(
+        volume=-Sphere(15, 0, 0, 1.0),
+        name="part4",
+        structure="Root//SubA/part4",
+    )
+    c_bare = Cell(
+        volume=-Sphere(20, 0, 0, 1.0),
+        name="bare",
+        structure=["bare"],
+    )
+    c_none = Cell(
+        volume=-Sphere(25, 0, 0, 1.0),
+        name="nostruct",
+        structure=None,
+    )
+    model = Model(cells=[c1, c2, c3, c4, c_bare, c_none])
+
+    # Default preserve_hierarchy=True builds nested <assembly> tree
+    root = ET.fromstring(model_to_gdml_string(model))
+    _assert_valid_gdml_structure_and_ids(root)
+
+    world_pvs = root.findall("./structure/volume[@name='world']/physvol")
+    world_refs = {pv.find("volumeref").attrib["ref"] for pv in world_pvs}
+    assert world_refs == {"Root", "bare", "nostruct"}
+
+    asm_by_name = {
+        el.attrib["name"]: el for el in root.findall("./structure/assembly")
+    }
+    assert set(asm_by_name) == {"Root", "SubA", "SubB"}
+
+    root_pvs = asm_by_name["Root"].findall("physvol")
+    assert {pv.find("volumeref").attrib["ref"] for pv in root_pvs} == {"SubA", "SubB"}
+    # Intermediate assembly placements are identity (no positionref/rotationref)
+    for pv in root_pvs:
+        assert pv.find("positionref") is None
+        assert pv.find("rotationref") is None
+
+    suba_refs = {
+        pv.find("volumeref").attrib["ref"]
+        for pv in asm_by_name["SubA"].findall("physvol")
+    }
+    assert suba_refs == {"part1", "part2", "part4"}
+    subb_refs = {
+        pv.find("volumeref").attrib["ref"]
+        for pv in asm_by_name["SubB"].findall("physvol")
+    }
+    assert subb_refs == {"part3"}
+
+    # preserve_hierarchy=False flattens everything directly under world
+    flat_root = ET.fromstring(model_to_gdml_string(model, preserve_hierarchy=False))
+    _assert_valid_gdml_structure_and_ids(flat_root)
+    assert flat_root.findall("./structure/assembly") == []
+    flat_refs = {
+        pv.find("volumeref").attrib["ref"]
+        for pv in flat_root.findall("./structure/volume[@name='world']/physvol")
+    }
+    assert flat_refs == {"part1", "part2", "part3", "part4", "bare", "nostruct"}
+
+
+def test_gdml_structure_duplicate_subassembly_and_name_collision():
+    c_left_bolt = Cell(
+        volume=-Sphere(0, 0, 0, 1.0),
+        name="bolt",
+        structure=["Left", "Bracket", "bolt"],
+    )
+    c_right_bolt = Cell(
+        volume=-Sphere(10, 0, 0, 1.0),
+        name="bolt",
+        structure=["Right", "Bracket", "bolt"],
+    )
+    # Leaf volume named "Bracket" sitting directly under "Left" alongside "Left/Bracket/bolt"
+    c_leaf_bracket = Cell(
+        volume=-Sphere(20, 0, 0, 1.0),
+        name="Bracket",
+        structure=["Left", "Bracket"],
+    )
+    root = ET.fromstring(
+        model_to_gdml_string(Model(cells=[c_left_bolt, c_right_bolt, c_leaf_bracket]))
+    )
+    _assert_valid_gdml_structure_and_ids(root)
+
+    asm_by_name = {
+        el.attrib["name"]: el for el in root.findall("./structure/assembly")
+    }
+    # Left, Right, plus two distinct Bracket sub-assemblies
+    assert len(asm_by_name) == 4
+    left_refs = {
+        pv.find("volumeref").attrib["ref"]
+        for pv in asm_by_name["Left"].findall("physvol")
+    }
+    right_refs = {
+        pv.find("volumeref").attrib["ref"]
+        for pv in asm_by_name["Right"].findall("physvol")
+    }
+    assert len(left_refs) == 2  # sub-assembly + leaf volume
+    assert len(right_refs) == 1  # distinct sub-assembly
+    assert left_refs.isdisjoint(right_refs)
