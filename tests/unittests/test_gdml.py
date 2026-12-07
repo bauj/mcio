@@ -1724,6 +1724,166 @@ def test_gdml_universe_fill_edge_cases():
         model_to_gdml_string(Model(cells=[root_m, ca, cb]))
 
 
+def test_gdml_universe_fill_with_trcl_rotated_mother_and_universe_transform():
+    """Critical #1 + Important #2: TRCL, rotated mother solid, Universe.transform, scale/rad."""
+    # 90-deg rotation around Z (MCNP cosine matrix: R_active = mat.T -> maps +X to -Y)
+    rot_90z = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    # 90-deg rotation around X (R_active = mat.T -> maps +Y to -Z)
+    rot_90x = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]
+
+    u_tr = Transform(
+        lateral=[0.0, 1.0, 0.0], rotation_matrix=rot_90x, angle_type="cosine"
+    )
+    u = Universe(number=20, transform=u_tr)
+    u_ball = Cell(
+        volume=-Sphere(2.0, 0.0, 0.0, 0.5),
+        name="u_ball",
+        structure=["SubGrp", "u_ball"],
+        universe=u,
+    )
+
+    trcl = Transform(
+        lateral=[20.0, 0.0, 0.0], rotation_matrix=rot_90z, angle_type="cosine"
+    )
+    fill_tr = Transform(lateral=[0.0, 3.0, 0.0])
+    # Rotated mother solid (via Box macrobody) + TRCL + UniverseFill.transform
+    mother_box = RectangularParallelepiped(
+        -5.0,
+        5.0,
+        -5.0,
+        5.0,
+        -5.0,
+        5.0,
+        transform=Transform(rotation_matrix=rot_90x, angle_type="cosine"),
+    )
+    mother = Cell(
+        volume=-mother_box,
+        name="trcl_mother",
+        transform=trcl,
+        universe_fill=UniverseFill(u, transform=fill_tr),
+    )
+
+    root = ET.fromstring(
+        model_to_gdml_string(Model(cells=[mother, u_ball]), scale=10.0, aunit="rad")
+    )
+    _assert_valid_gdml_structure_and_ids(root)
+
+    pos_by_name = {
+        el.attrib["name"]: np.array(
+            [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+        )
+        for el in root.findall("./define/position")
+    }
+    rot_by_name = {
+        el.attrib["name"]: np.degrees(
+            np.array(
+                [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+            )
+        )
+        for el in root.findall("./define/rotation")
+    }
+
+    mother_pv = root.find("./structure/volume[@name='world']/physvol")
+    fill_pv = root.find("./structure/volume[@name='trcl_mother']/physvol")
+    u_asm_name = fill_pv.find("volumeref").attrib["ref"]
+    u_asm = root.find(f"./structure/assembly[@name='{u_asm_name}']")
+    # cell.structure inside filled universe is preserved as nested SubGrp <assembly>
+    sub_pv = u_asm.find("physvol")
+    sub_asm = root.find(
+        f"./structure/assembly[@name='{sub_pv.find('volumeref').attrib['ref']}']"
+    )
+    ball_pv = sub_asm.find("physvol")
+
+    R_m, t_m = _pv_rt(mother_pv, pos_by_name, rot_by_name)
+    R_rel, t_rel = _pv_rt(fill_pv, pos_by_name, rot_by_name)
+    _R_b, t_b = _pv_rt(ball_pv, pos_by_name, rot_by_name)
+    world_pos = R_m @ (R_rel @ t_b + t_rel) + t_m
+
+    # Expected: scale * (R_tr @ (R_f @ (R_u @ [2, 0, 0] + t_u) + t_f) + t_tr)
+    R_tr, t_tr = transform_to_rt(trcl)
+    R_f, t_f = transform_to_rt(fill_tr)
+    R_u, t_u = transform_to_rt(u_tr)
+    expected = 10.0 * (
+        R_tr @ (R_f @ (R_u @ np.array([2.0, 0.0, 0.0]) + t_u) + t_f) + t_tr
+    )
+    np.testing.assert_allclose(world_pos, expected, atol=1e-5)
+
+
+def test_gdml_universe_fill_clips_unbounded_halfspaces_in_universe_frame():
+    """Important #1: unbounded half-spaces inside a filled universe clip in universe frame."""
+    u = Universe(number=21)
+    rod = Cell(
+        volume=Volume(
+            +Plane(a=0.0, b=0.0, c=1.0, d=0.0) & -CylinderOnZAxis(radius=1.0)
+        ),
+        name="u_rod",
+        universe=u,
+    )
+    mother = Cell(
+        volume=-RectangularParallelepiped(-10.0, 10.0, -10.0, 10.0, 4990.0, 5100.0),
+        name="high_z_mother",
+        universe_fill=UniverseFill(u, transform=Transform(lateral=[0.0, 0.0, 5000.0])),
+    )
+    world_bbox = BoundingBox(-10.0, 10.0, -10.0, 10.0, 4990.0, 5100.0)
+    root = ET.fromstring(
+        model_to_gdml_string(Model(cells=[mother, rod]), bbox=world_bbox)
+    )
+    _assert_valid_gdml_structure_and_ids(root)
+
+    pos_by_name = {
+        el.attrib["name"]: np.array(
+            [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+        )
+        for el in root.findall("./define/position")
+    }
+    rot_by_name = {
+        el.attrib["name"]: np.array(
+            [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+        )
+        for el in root.findall("./define/rotation")
+    }
+    mother_pv = root.find("./structure/volume[@name='world']/physvol")
+    fill_pv = root.find("./structure/volume[@name='high_z_mother']/physvol")
+    u_asm_name = fill_pv.find("volumeref").attrib["ref"]
+    rod_pv = root.find(f"./structure/assembly[@name='{u_asm_name}']/physvol")
+
+    R_m, t_m = _pv_rt(mother_pv, pos_by_name, rot_by_name)
+    R_rel, t_rel = _pv_rt(fill_pv, pos_by_name, rot_by_name)
+    _R_r, t_r = _pv_rt(rod_pv, pos_by_name, rot_by_name)
+    world_rod_center = R_m @ (R_rel @ t_r + t_rel) + t_m
+    # World rod centre must lie inside [4980, 5120], not ~10045
+    assert 4980.0 <= world_rod_center[2] <= 5120.0
+
+
+def test_gdml_all_void_universe_and_structure_edge_strings():
+    """Important #2: all-void filled universe + empty/slash structure strings."""
+    u_void = Universe(number=22)
+    v_inner = Cell(
+        volume=-Sphere(0, 0, 0, 1.0), name="void_inner", material=None, universe=u_void
+    )
+    mother = Cell(
+        volume=-Sphere(0, 0, 0, 5.0),
+        name="mother",
+        structure="",
+        universe_fill=UniverseFill(u_void),
+    )
+    c_slash = Cell(volume=-Sphere(10, 0, 0, 1.0), name="slash_cell", structure="/")
+    c_gaps = Cell(
+        volume=-Sphere(20, 0, 0, 1.0),
+        name="gap_cell",
+        structure=["A", "", "B", "gap_cell"],
+    )
+    model = Model(cells=[mother, v_inner, c_slash, c_gaps])
+
+    root_excl = ET.fromstring(model_to_gdml_string(model, include_void_cells=False))
+    _assert_valid_gdml_structure_and_ids(root_excl)
+    assert root_excl.findall("./structure/volume[@name='mother']/physvol") == []
+
+    root_incl = ET.fromstring(model_to_gdml_string(model, include_void_cells=True))
+    _assert_valid_gdml_structure_and_ids(root_incl)
+    assert len(root_incl.findall("./structure/volume[@name='mother']/physvol")) == 1
+
+
 def test_gdml_or_balanced_union_and_relative_placement():
     # Union of 4 spheres -> balanced binary tree of depth 2
     s0 = -Sphere(0, 0, 0, 1.0)

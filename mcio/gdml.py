@@ -1086,19 +1086,25 @@ class GDMLExporter:
 
         if cell.universe_fill is not None:
             u_fill = cell.universe_fill
+            R_fill = np.eye(3, dtype=float)
+            t_fill = np.zeros(3, dtype=float)
+            if u_fill.transform is not None:
+                R_fill, t_fill = transform_to_rt(u_fill.transform)
+            if u_fill.universe.transform is not None:
+                R_u, t_u = transform_to_rt(u_fill.universe.transform)
+                t_fill = R_fill @ t_u + t_fill
+                R_fill = R_fill @ R_u
+            if cell_rt is not None:
+                R_tr, t_tr = cell_rt
+                t_fill = R_tr @ t_fill + t_tr
+                R_fill = R_tr @ R_fill
+
+            u_parent_clip = _bbox_union(default_clip, bbox_final)
+            u_clip = _transform_bbox(u_parent_clip, R_fill.T, -R_fill.T @ t_fill)
             u_asm_name = self._emit_universe_assembly(
-                u_fill.universe, default_clip, structure_tag, visiting
+                u_fill.universe, u_clip, structure_tag, visiting
             )
             if u_asm_name is not None:
-                R_fill = np.eye(3, dtype=float)
-                t_fill = np.zeros(3, dtype=float)
-                if u_fill.transform is not None:
-                    R_fill, t_fill = transform_to_rt(u_fill.transform)
-                if u_fill.universe.transform is not None:
-                    R_u, t_u = transform_to_rt(u_fill.universe.transform)
-                    t_fill = R_fill @ t_u + t_fill
-                    R_fill = R_fill @ R_u
-
                 R_rel = R_final.T @ R_fill
                 t_rel = R_final.T @ (t_fill - t_final)
                 fill_pv_name = self._alloc_name(f"{vol_name}_fill_pv")
