@@ -1028,7 +1028,9 @@ class GDMLExporter:
             self._universe_asm_cache[uid] = None
             return None
 
-        base = f"universe_{universe.number}" if universe.number is not None else "universe"
+        base = (
+            f"universe_{universe.number}" if universe.number is not None else "universe"
+        )
         asm_name = self._alloc_name(base)
         asm_tag = XMLTag("assembly", attributes={"name": asm_name})
         for pv_tag in u_pvs:

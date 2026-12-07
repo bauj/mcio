@@ -1559,7 +1559,9 @@ def test_gdml_universe_fill_basic_and_transform_roundtrip():
     )
     # 90-degree rotation around Z in MCNP Transform (rows = local axes in world -> R_active = mat.T)
     rot_90z = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
-    fill_tr = Transform(lateral=[10.0, 5.0, 0.0], rotation_matrix=rot_90z, angle_type="cosine")
+    fill_tr = Transform(
+        lateral=[10.0, 5.0, 0.0], rotation_matrix=rot_90z, angle_type="cosine"
+    )
     mother = Cell(
         volume=-RectangularParallelepiped(5.0, 15.0, 0.0, 10.0, -5.0, 5.0),
         name="mother_box",
@@ -1600,7 +1602,7 @@ def test_gdml_universe_fill_basic_and_transform_roundtrip():
     # Compose world <- mother_pv <- fill_pv <- u_sphere_pv on local origin (0, 0, 0)
     R_m, t_m = _pv_rt(mother_pv, pos_by_name, rot_by_name)
     R_rel, t_rel = _pv_rt(fill_pvs[0], pos_by_name, rot_by_name)
-    R_s, t_s = _pv_rt(u_pvs["u_sphere"], pos_by_name, rot_by_name)
+    _R_s, t_s = _pv_rt(u_pvs["u_sphere"], pos_by_name, rot_by_name)
     world_sphere_center = R_m @ (R_rel @ t_s + t_rel) + t_m
 
     R_fill, t_fill = transform_to_rt(fill_tr)
@@ -1630,7 +1632,9 @@ def test_gdml_universe_fill_shared_reuse_and_nested():
     mother_b = Cell(
         volume=-RectangularParallelepiped(25.0, 35.0, -5.0, 5.0, -5.0, 5.0),
         name="mother_b",
-        universe_fill=UniverseFill(u_mid, transform=Transform(lateral=[30.0, 0.0, 0.0])),
+        universe_fill=UniverseFill(
+            u_mid, transform=Transform(lateral=[30.0, 0.0, 0.0])
+        ),
     )
 
     root = ET.fromstring(
@@ -1642,8 +1646,12 @@ def test_gdml_universe_fill_shared_reuse_and_nested():
     # Exactly one <assembly> for u_inner and one for u_mid (no duplication)
     assert len(assemblies) == 2
 
-    ref_a = root.find("./structure/volume[@name='mother_a']/physvol/volumeref").attrib["ref"]
-    ref_b = root.find("./structure/volume[@name='mother_b']/physvol/volumeref").attrib["ref"]
+    ref_a = root.find("./structure/volume[@name='mother_a']/physvol/volumeref").attrib[
+        "ref"
+    ]
+    ref_b = root.find("./structure/volume[@name='mother_b']/physvol/volumeref").attrib[
+        "ref"
+    ]
     assert ref_a == ref_b
 
     # inner_ball and mid_holder are each emitted once as a <volume>
@@ -1662,9 +1670,7 @@ def test_gdml_universe_fill_edge_cases():
         material=None,
         universe_fill=UniverseFill(u_filled),
     )
-    root_vc = ET.fromstring(
-        model_to_gdml_string(Model(cells=[void_container, u_part]))
-    )
+    root_vc = ET.fromstring(model_to_gdml_string(Model(cells=[void_container, u_part])))
     _assert_valid_gdml_structure_and_ids(root_vc)
     vc_vol = root_vc.find("./structure/volume[@name='void_container']")
     assert vc_vol is not None
@@ -2438,9 +2444,7 @@ def test_gdml_structure_assembly_hierarchy():
     world_refs = {pv.find("volumeref").attrib["ref"] for pv in world_pvs}
     assert world_refs == {"Root", "bare", "nostruct"}
 
-    asm_by_name = {
-        el.attrib["name"]: el for el in root.findall("./structure/assembly")
-    }
+    asm_by_name = {el.attrib["name"]: el for el in root.findall("./structure/assembly")}
     assert set(asm_by_name) == {"Root", "SubA", "SubB"}
 
     root_pvs = asm_by_name["Root"].findall("physvol")
@@ -2494,9 +2498,7 @@ def test_gdml_structure_duplicate_subassembly_and_name_collision():
     )
     _assert_valid_gdml_structure_and_ids(root)
 
-    asm_by_name = {
-        el.attrib["name"]: el for el in root.findall("./structure/assembly")
-    }
+    asm_by_name = {el.attrib["name"]: el for el in root.findall("./structure/assembly")}
     # Left, Right, plus two distinct Bracket sub-assemblies
     assert len(asm_by_name) == 4
     left_refs = {
