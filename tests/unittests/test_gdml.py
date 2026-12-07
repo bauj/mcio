@@ -1527,18 +1527,195 @@ def test_gdml_empty_and_graveyard_only_model():
     assert len(root_inc.findall("./structure/volume[@name='world']/physvol")) == 1
 
 
-def test_gdml_rejects_universe_fill():
-    u = Universe()
-    c = Cell(volume=-Sphere(0, 0, 0, 2.0), name="filled", universe_fill=UniverseFill(u))
-    with pytest.raises(NotImplementedError):
-        model_to_gdml_string(Model(cells=[c]))
-
-    # Even a void-named cell with universe_fill must raise NotImplementedError
-    c_void = Cell(
-        volume=-Sphere(0, 0, 0, 2.0), name="void_filled", universe_fill=UniverseFill(u)
+def _pv_rt(
+    pv: ET.Element,
+    pos_by_name: dict[str, np.ndarray],
+    rot_by_name: dict[str, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract active (R, t) of a <physvol> using passive GDML rotation convention."""
+    posref = pv.find("positionref")
+    rotref = pv.find("rotationref")
+    t = (
+        pos_by_name[posref.attrib["ref"]].copy()
+        if posref is not None
+        else np.zeros(3, dtype=float)
     )
-    with pytest.raises(NotImplementedError):
-        model_to_gdml_string(Model(cells=[c_void]))
+    if rotref is not None:
+        rx, ry, rz = rot_by_name[rotref.attrib["ref"]]
+        # Passive physvol rotation: active R = (Rz(rz) @ Ry(ry) @ Rx(rx)).T
+        R = _rot_xyz(rx, ry, rz).T
+    else:
+        R = np.eye(3, dtype=float)
+    return R, t
+
+
+def test_gdml_universe_fill_basic_and_transform_roundtrip():
+    u = Universe(number=10)
+    u_sphere = Cell(volume=-Sphere(2.0, 0.0, 0.0, 1.0), name="u_sphere", universe=u)
+    u_box = Cell(
+        volume=-RectangularParallelepiped(-3.0, -1.0, -1.0, 1.0, -1.0, 1.0),
+        name="u_box",
+        universe=u,
+    )
+    # 90-degree rotation around Z in MCNP Transform (rows = local axes in world -> R_active = mat.T)
+    rot_90z = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    fill_tr = Transform(lateral=[10.0, 5.0, 0.0], rotation_matrix=rot_90z, angle_type="cosine")
+    mother = Cell(
+        volume=-RectangularParallelepiped(5.0, 15.0, 0.0, 10.0, -5.0, 5.0),
+        name="mother_box",
+        universe_fill=UniverseFill(u, transform=fill_tr),
+    )
+
+    root = ET.fromstring(model_to_gdml_string(Model(cells=[mother, u_sphere, u_box])))
+    _assert_valid_gdml_structure_and_ids(root)
+
+    pos_by_name = {
+        el.attrib["name"]: np.array(
+            [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+        )
+        for el in root.findall("./define/position")
+    }
+    rot_by_name = {
+        el.attrib["name"]: np.array(
+            [float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["z"])]
+        )
+        for el in root.findall("./define/rotation")
+    }
+
+    world_pvs = root.findall("./structure/volume[@name='world']/physvol")
+    assert len(world_pvs) == 1
+    mother_pv = world_pvs[0]
+    assert mother_pv.find("volumeref").attrib["ref"] == "mother_box"
+
+    mother_vol = root.find("./structure/volume[@name='mother_box']")
+    assert mother_vol is not None
+    fill_pvs = mother_vol.findall("physvol")
+    assert len(fill_pvs) == 1
+    asm_name = fill_pvs[0].find("volumeref").attrib["ref"]
+    u_asm = root.find(f"./structure/assembly[@name='{asm_name}']")
+    assert u_asm is not None
+    u_pvs = {pv.find("volumeref").attrib["ref"]: pv for pv in u_asm.findall("physvol")}
+    assert set(u_pvs) == {"u_sphere", "u_box"}
+
+    # Compose world <- mother_pv <- fill_pv <- u_sphere_pv on local origin (0, 0, 0)
+    R_m, t_m = _pv_rt(mother_pv, pos_by_name, rot_by_name)
+    R_rel, t_rel = _pv_rt(fill_pvs[0], pos_by_name, rot_by_name)
+    R_s, t_s = _pv_rt(u_pvs["u_sphere"], pos_by_name, rot_by_name)
+    world_sphere_center = R_m @ (R_rel @ t_s + t_rel) + t_m
+
+    R_fill, t_fill = transform_to_rt(fill_tr)
+    expected_center = R_fill @ np.array([2.0, 0.0, 0.0]) + t_fill
+    np.testing.assert_allclose(world_sphere_center, expected_center, atol=1e-6)
+
+
+def test_gdml_universe_fill_shared_reuse_and_nested():
+    u_inner = Universe(number=2)
+    inner_ball = Cell(
+        volume=-Sphere(0.0, 0.0, 0.0, 0.5), name="inner_ball", universe=u_inner
+    )
+
+    u_mid = Universe(number=1)
+    mid_holder = Cell(
+        volume=-RectangularParallelepiped(-2.0, 2.0, -2.0, 2.0, -2.0, 2.0),
+        name="mid_holder",
+        universe=u_mid,
+        universe_fill=UniverseFill(u_inner),
+    )
+
+    mother_a = Cell(
+        volume=-RectangularParallelepiped(-5.0, 5.0, -5.0, 5.0, -5.0, 5.0),
+        name="mother_a",
+        universe_fill=UniverseFill(u_mid),
+    )
+    mother_b = Cell(
+        volume=-RectangularParallelepiped(25.0, 35.0, -5.0, 5.0, -5.0, 5.0),
+        name="mother_b",
+        universe_fill=UniverseFill(u_mid, transform=Transform(lateral=[30.0, 0.0, 0.0])),
+    )
+
+    root = ET.fromstring(
+        model_to_gdml_string(Model(cells=[mother_a, mother_b, mid_holder, inner_ball]))
+    )
+    _assert_valid_gdml_structure_and_ids(root)
+
+    assemblies = root.findall("./structure/assembly")
+    # Exactly one <assembly> for u_inner and one for u_mid (no duplication)
+    assert len(assemblies) == 2
+
+    ref_a = root.find("./structure/volume[@name='mother_a']/physvol/volumeref").attrib["ref"]
+    ref_b = root.find("./structure/volume[@name='mother_b']/physvol/volumeref").attrib["ref"]
+    assert ref_a == ref_b
+
+    # inner_ball and mid_holder are each emitted once as a <volume>
+    vol_names = [v.attrib["name"] for v in root.findall("./structure/volume")]
+    assert vol_names.count("inner_ball") == 1
+    assert vol_names.count("mid_holder") == 1
+
+
+def test_gdml_universe_fill_edge_cases():
+    # 1. Void-named container cell with universe_fill must be kept (material -> Vacuum)
+    u_filled = Universe(number=5)
+    u_part = Cell(volume=-Sphere(0, 0, 0, 1.0), name="u_part", universe=u_filled)
+    void_container = Cell(
+        volume=-Sphere(0, 0, 0, 5.0),
+        name="void_container",
+        material=None,
+        universe_fill=UniverseFill(u_filled),
+    )
+    root_vc = ET.fromstring(
+        model_to_gdml_string(Model(cells=[void_container, u_part]))
+    )
+    _assert_valid_gdml_structure_and_ids(root_vc)
+    vc_vol = root_vc.find("./structure/volume[@name='void_container']")
+    assert vc_vol is not None
+    assert vc_vol.find("materialref").attrib["ref"] == "Vacuum"
+    assert len(vc_vol.findall("physvol")) == 1
+
+    # 2. Empty universe -> mother emitted with 0 physvols and no empty <assembly>
+    u_empty = Universe(number=6)
+    empty_mother = Cell(
+        volume=-Sphere(0, 0, 0, 3.0),
+        name="empty_mother",
+        universe_fill=UniverseFill(u_empty),
+    )
+    root_emp = ET.fromstring(model_to_gdml_string(Model(cells=[empty_mother])))
+    _assert_valid_gdml_structure_and_ids(root_emp)
+    assert root_emp.findall("./structure/assembly") == []
+    assert root_emp.findall("./structure/volume[@name='empty_mother']/physvol") == []
+
+    # 3. Universe-only model (e.g. Decomposer(universe=u)) exports cells under world
+    u_only = Universe(number=7)
+    c_only = Cell(volume=-Sphere(0, 0, 0, 2.0), name="only_cell", universe=u_only)
+    root_only = ET.fromstring(model_to_gdml_string(Model(cells=[c_only])))
+    _assert_valid_gdml_structure_and_ids(root_only)
+    world_refs = [
+        pv.find("volumeref").attrib["ref"]
+        for pv in root_only.findall("./structure/volume[@name='world']/physvol")
+    ]
+    assert world_refs == ["only_cell"]
+
+    # 4. Cyclic universe_fill raises ValueError
+    u_a = Universe(number=8)
+    u_b = Universe(number=9)
+    ca = Cell(
+        volume=-Sphere(0, 0, 0, 2.0),
+        name="ca",
+        universe=u_a,
+        universe_fill=UniverseFill(u_b),
+    )
+    cb = Cell(
+        volume=-Sphere(0, 0, 0, 1.0),
+        name="cb",
+        universe=u_b,
+        universe_fill=UniverseFill(u_a),
+    )
+    root_m = Cell(
+        volume=-Sphere(0, 0, 0, 5.0),
+        name="root_m",
+        universe_fill=UniverseFill(u_a),
+    )
+    with pytest.raises(ValueError, match="[Cc]yclic"):
+        model_to_gdml_string(Model(cells=[root_m, ca, cb]))
 
 
 def test_gdml_or_balanced_union_and_relative_placement():

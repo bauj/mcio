@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from .cell import Cell
     from .material import Material
     from .model import Model
+    from .universe import Universe
 
 
 _DEFAULT_CLIP_BBOX = BoundingBox(-1000.0, 1000.0, -1000.0, 1000.0, -1000.0, 1000.0)
@@ -332,6 +333,8 @@ class GDMLExporter:
         self._solid_tags: list[XMLTag] = []
         self._mat_name_by_id: dict[int, str] = {}
         self._mat_name_by_hash: dict[str, str] = {}
+        self._cells_by_universe: dict[int | None, list[Cell]] = {}
+        self._universe_asm_cache: dict[int, str | None] = {}
 
     def _alloc_name(self, base: str) -> str:
         """Sanitize ``base`` to a valid NCName and guarantee global ``xs:ID`` uniqueness."""
@@ -983,13 +986,66 @@ class GDMLExporter:
 
         return self._emit_primitive_tag("box", {"x": wx, "y": wy, "z": wz}, "world_box")
 
+    def _emit_universe_assembly(
+        self,
+        universe: Universe,
+        default_clip: BoundingBox,
+        structure_tag: XMLTag,
+        visiting: set[int],
+    ) -> str | None:
+        """Emit a reusable ``<assembly>`` for ``universe`` in bottom-up order."""
+        uid = id(universe)
+        if uid in visiting:
+            raise ValueError(
+                f"Cyclic universe_fill reference involving universe {universe.number!r}"
+            )
+        if uid in self._universe_asm_cache:
+            return self._universe_asm_cache[uid]
+
+        u_cells = self._cells_by_universe.get(uid, [])
+        if not u_cells:
+            self._universe_asm_cache[uid] = None
+            return None
+
+        visiting.add(uid)
+        try:
+            u_entries: list[tuple[XMLTag, tuple[str, ...]]] = []
+            for idx, u_cell in enumerate(u_cells, start=1):
+                pv_tag, _ = self._emit_cell(
+                    u_cell, idx, default_clip, structure_tag, visiting
+                )
+                parent_path = (
+                    _structure_parent_path(u_cell.structure)
+                    if self.preserve_hierarchy
+                    else ()
+                )
+                u_entries.append((pv_tag, parent_path))
+        finally:
+            visiting.remove(uid)
+
+        u_pvs = self._emit_structure_tree(u_entries, structure_tag)
+        if not u_pvs:
+            self._universe_asm_cache[uid] = None
+            return None
+
+        base = f"universe_{universe.number}" if universe.number is not None else "universe"
+        asm_name = self._alloc_name(base)
+        asm_tag = XMLTag("assembly", attributes={"name": asm_name})
+        for pv_tag in u_pvs:
+            asm_tag.add_child(pv_tag)
+        structure_tag.add_child(asm_tag)
+        self._universe_asm_cache[uid] = asm_name
+        return asm_name
+
     def _emit_cell(
         self,
         cell: Cell,
         idx: int,
         default_clip: BoundingBox,
-    ) -> tuple[XMLTag, XMLTag, BoundingBox]:
-        """Emit solid, ``<volume>``, and ``<physvol>`` tags for one kept cell."""
+        structure_tag: XMLTag,
+        visiting: set[int],
+    ) -> tuple[XMLTag, BoundingBox]:
+        """Emit solid, ``<volume>`` (appended to ``structure_tag``), and ``<physvol>``."""
         raw_name = (
             cell.name
             if cell.name
@@ -1026,11 +1082,38 @@ class GDMLExporter:
         )
         vol_tag.add_child(XMLTag("solidref", attributes={"ref": placed.solid_name}))
 
+        if cell.universe_fill is not None:
+            u_fill = cell.universe_fill
+            u_asm_name = self._emit_universe_assembly(
+                u_fill.universe, default_clip, structure_tag, visiting
+            )
+            if u_asm_name is not None:
+                R_fill = np.eye(3, dtype=float)
+                t_fill = np.zeros(3, dtype=float)
+                if u_fill.transform is not None:
+                    R_fill, t_fill = transform_to_rt(u_fill.transform)
+                if u_fill.universe.transform is not None:
+                    R_u, t_u = transform_to_rt(u_fill.universe.transform)
+                    t_fill = R_fill @ t_u + t_fill
+                    R_fill = R_fill @ R_u
+
+                R_rel = R_final.T @ R_fill
+                t_rel = R_final.T @ (t_fill - t_final)
+                fill_pv_name = self._alloc_name(f"{vol_name}_fill_pv")
+                fill_pv_tag = XMLTag("physvol", attributes={"name": fill_pv_name})
+                fill_pv_tag.add_child(
+                    XMLTag("volumeref", attributes={"ref": u_asm_name})
+                )
+                self._append_placement_refs(fill_pv_tag, t_rel, R_rel, passive=True)
+                vol_tag.add_child(fill_pv_tag)
+
+        structure_tag.add_child(vol_tag)
+
         pv_name = self._alloc_name(f"{vol_name}_pv")
         pv_tag = XMLTag("physvol", attributes={"name": pv_name})
         pv_tag.add_child(XMLTag("volumeref", attributes={"ref": vol_name}))
         self._append_placement_refs(pv_tag, t_final, R_final, passive=True)
-        return vol_tag, pv_tag, bbox_final
+        return pv_tag, bbox_final
 
     def _emit_structure_tree(
         self,
@@ -1082,28 +1165,50 @@ class GDMLExporter:
         self._reset_state()
 
         cells = list(self.model.cells or [])
-        for cell in cells:
-            if cell.universe_fill is not None:
-                raise NotImplementedError(
-                    f"GDML export does not support universe_fill (cell {cell.name!r})"
-                )
-
         kept_cells = [
             cell
             for cell in cells
             if not cell.graveyard
-            and (self.include_void_cells or not _is_void_cell(cell))
+            and (
+                self.include_void_cells
+                or cell.universe_fill is not None
+                or not _is_void_cell(cell)
+            )
         ]
         materials_tag = self._build_materials_tag(kept_cells)
+
+        for cell in kept_cells:
+            uid = id(cell.universe) if cell.universe is not None else None
+            self._cells_by_universe.setdefault(uid, []).append(cell)
+
+        filled_universe_ids = {
+            id(cell.universe_fill.universe)
+            for cell in kept_cells
+            if cell.universe_fill is not None
+        }
+        root_cells = self._cells_by_universe.get(None, [])
+        if not root_cells and kept_cells:
+            root_cells = [
+                cell
+                for cell in kept_cells
+                if cell.universe is not None
+                and id(cell.universe) not in filled_universe_ids
+            ]
+            if not root_cells:
+                raise ValueError(
+                    "Cyclic universe_fill reference: no root universe found"
+                )
 
         default_clip = self.bbox if self.bbox is not None else _DEFAULT_CLIP_BBOX
         structure_tag = XMLTag("structure")
         root_entries: list[tuple[XMLTag, tuple[str, ...]]] = []
         placed_bboxes: list[BoundingBox] = []
+        visiting: set[int] = set()
 
-        for idx, cell in enumerate(kept_cells, start=1):
-            vol_tag, pv_tag, bbox_final = self._emit_cell(cell, idx, default_clip)
-            structure_tag.add_child(vol_tag)
+        for idx, cell in enumerate(root_cells, start=1):
+            pv_tag, bbox_final = self._emit_cell(
+                cell, idx, default_clip, structure_tag, visiting
+            )
             parent_path = (
                 _structure_parent_path(cell.structure)
                 if self.preserve_hierarchy
